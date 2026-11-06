@@ -98,7 +98,7 @@ pub struct Ev {
     pub truth: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Ctx {
     pub contextual: bool, // L4 policy: targets scored by the contextual kind model
     pub ep: usize,

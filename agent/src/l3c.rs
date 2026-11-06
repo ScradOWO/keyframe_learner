@@ -175,8 +175,16 @@ pub(crate) struct M {
 /// One episode for policy `pol` (index into POL). Learner calls mirror `l3::episode`; ground truth only scores.
 /// `cx`: L4 (src/l4.rs) records contextual contact outcomes, and if `cx.contextual` (with pol 2) scores targets by
 /// its contextual kind model. None (every pre-L4 mode) leaves the episode unchanged.
-pub(crate) fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, mut cx: Option<&mut crate::l4::Ctx>) -> Tracker {
+pub(crate) fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, cx: Option<&mut crate::l4::Ctx>) -> Tracker {
+    episode_in(&mut w, pol, cont, r, km, m, cx).0
+}
+
+/// `episode` on a borrowed world. Also returns the learner's end state: (tracker, trace, last frame, actions taken).
+/// L5 (src/l5.rs) continues from that state; the actions let it rebuild the world by replay (`Rng` is not `Clone`).
+#[allow(clippy::type_complexity)]
+pub(crate) fn episode_in(w: &mut World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, mut cx: Option<&mut crate::l4::Ctx>) -> (Tracker, Vec<f32>, Vec<f32>, Vec<usize>) {
     let (mut prev, mut trace, mut tr) = (w.frame(), vec![0f32; NP * NP], Tracker::new());
+    let mut acts = Vec::with_capacity(l1::EP_LEN);
     let (mut cur, mut bumped, mut last) = (None::<Target>, vec![false; NP * NP], None::<(usize, usize)>);
     let (mut last_tgt, mut slen) = (None::<(i8, usize)>, 0usize);
     for _ in 0..l1::EP_LEN {
@@ -229,6 +237,7 @@ pub(crate) fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut 
         let aim = aim(me, a);
         tr.aim = Some(aim);
         let pushed = w.step(a);
+        acts.push(a);
         let next = w.frame();
         let vis = see(Mode::Cells, &prev, &next);
         let pmi: Vec<f32> = vis.sym.iter().map(|&f| cont.pmi(a, f)).collect();
@@ -299,7 +308,7 @@ pub(crate) fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut 
     if let Some(c) = cx {
         c.end(&tr.tracks);
     }
-    tr
+    (tr, trace, prev, acts)
 }
 
 struct R {

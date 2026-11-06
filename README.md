@@ -399,6 +399,27 @@ Learned P(move) when free / occupied, on new seeds:
 - Contextual curiosity adds nothing measurable over L3c, and the agent still makes over 1,300 blocked pushes per set. Suspected, not verified: once every kind is known, the nearest thing still gets targeted.
 - Purposeful pushing pays off in knowledge rather than discovery. Its 5x more contacts give 6-12x more bits of learned physics than random.
 
+## Agent L5 (done): self-set goals and planning with the learned world model (`agent/src/l5.rs`)
+
+- The agent sets its own goals: move an object of a learned pushable kind to a target cell 2-5 cells away. The object must itself have moved once when pushed into free space.
+- It plans by imagination, with BFS over (body, object) using only learned models: L1 self-motion, L4 push physics (a push is allowed only when P(move) > 0.5), and its own occupancy estimate. It replans when reality differs from the prediction.
+- Compared on identical goals: random, greedy (walk into the object toward the target, no model), and an oracle planner on ground truth (an upper bound, scoring only).
+- Win rule fixed in advance: beat both random and greedy on both never-seen sets, seeds 22-24 and 25-27. Each set was run once. 108 goals per set, 60-step budget per goal.
+
+| goal success | seeds 22-24 | seeds 25-27 |
+|---|---|---|
+| random | 3.7% | 3.7% |
+| greedy, no model | 74.1% | 81.5% |
+| **L5, plan with learned model** | **83.3%** | **89.8%** |
+| oracle, ground truth | 92.6% | 97.2% |
+
+- Pre-registered win: met on both sets. The oracle gap is 7-9 points.
+- Only 6.2% of L5's predicted pushes fail, with about 1.5 replans per goal. Planning also protects self-localization: 88-89% vs greedy's 70-73%, because greedy walks into walls and loses itself.
+- Significance is modest. A two-proportion z-test against greedy gives z = 1.65 and 1.74 per set, and 2.38 pooled over 216 goals. These are unpaired approximations; the paired test was not run.
+- Main caveat, a goal-selection bias: a goal counts as reachable only if L5's own planner can plan it. That tilts the comparison toward L5 (the oracle still finds about 7% of goals unsolvable). A fair re-test samples goals independently of any arm.
+- A dev fix before the verdict: Laplace smoothing made never-seen diagonal self-motions look plausible, so motion now uses each action's excess rate over other actions.
+- The 8-10% of oracle-solvable goals that L5 misses are undiagnosed.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).

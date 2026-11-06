@@ -38,6 +38,7 @@ const MAX_KINDS: usize = 8;
 const TRACE_SCALE: f32 = 3.0; // the body's trace is about 3 bits in the cell world (L1)
 const POLICIES: [&str; 3] = ["random", "L3 instance-curious", "L3b kind-curious"];
 
+#[derive(Clone)]
 pub struct Proto {
     pub c: [f32; 3],
     pub tracks: usize, // tracks absorbed at consolidation
@@ -45,7 +46,7 @@ pub struct Proto {
     pub k: usize,      // of which the member moved
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Kinds {
     pub protos: Vec<Proto>,
     pub still: (usize, usize), // contacts / moves of the "still thing" kind (untracked blobs)

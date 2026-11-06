@@ -165,7 +165,7 @@ fn appears(tmpl: &[(usize, Vec<f32>)], f: &[f32]) -> bool {
     n > 0 && ok as f32 >= APPEAR_MIN * n as f32
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Tracker {
     pub labels: Vec<Option<usize>>,
     pub tracks: Vec<Track>,

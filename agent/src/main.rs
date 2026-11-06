@@ -10,6 +10,7 @@
 //! `l3 directed` is the post-hoc contact definition; `l3b [fresh|fresh7] [subpixel]` runs L3b, kind-level curiosity (src/l3b.rs);
 //! `l3c [dev|new]` runs L3c, kind curiosity with persistent targets and detours (src/l3c.rs; dev = seeds 1-3, new = 10-15).
 //! `l4 [dev|new]` runs L4, the contextual push-outcome model (src/l4.rs; dev = seeds 1-3, new = 16-21).
+//! `l5 [dev|new]` runs L5, self-set goals with planning on the learned model (src/l5.rs; dev = 1-3, new = 22-27).
 
 mod env;
 mod l1;
@@ -18,6 +19,7 @@ mod l3;
 mod l3b;
 mod l3c;
 mod l4;
+mod l5;
 mod diag3;
 mod pixel;
 
@@ -180,6 +182,9 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l5") {
+        return l5::main(arg("new"));
     }
     if arg("l4") {
         return l4::main(arg("new"));
