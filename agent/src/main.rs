@@ -5,11 +5,14 @@
 //! the transition's surprise in bits. Policy: the same tabular Q-learner over (cell, action) for
 //! every intrinsic reward. `cargo run --release [-- centered]` prints the results table.
 //! `cargo run --release -- l1 [fresh]` runs the L0 pixel world / L1 self-discovery experiment instead (src/l1.rs).
-//! `l1 subpixel [coarse]` runs L1b on the 1-px-position world; `l2 [fresh] [subpixel]` runs L2 (src/l2.rs).
+//! `l1 subpixel [coarse]` runs L1b on the 1-px-position world; `l2 [fresh] [subpixel]` runs L2 (src/l2.rs) with the L2b tracker;
+//! `l3 [fresh] [subpixel]` runs L3, curious vs random interaction (src/l3.rs);
+//! `l3 directed` is the post-hoc contact definition.
 
 mod env;
 mod l1;
 mod l2;
+mod l3;
 mod pixel;
 
 use env::{Env, OBS, W};
@@ -171,6 +174,9 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l3") {
+        return l3::main(&seeds, if arg("subpixel") { sub[1] } else { l1::Mode::Cells }, arg("directed"));
     }
     if arg("l2") {
         return l2::main(&seeds, if arg("subpixel") { sub[1] } else { l1::Mode::Cells });

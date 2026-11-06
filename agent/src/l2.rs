@@ -37,14 +37,15 @@ fn source(p: usize, (dx, dy): (isize, isize)) -> impl Iterator<Item = (usize, f3
 }
 
 /// One frame of segmentation. `labels` are last frame's; returns this frame's labels and the moved tracks.
-pub fn segment(labels: &[Option<usize>], vis: &Vis, next_id: &mut usize) -> (Vec<Option<usize>>, Vec<usize>) {
+/// A moving patch may inherit only labels for which `inherit` holds (L2b: no takeover by ghost tracks).
+pub fn segment(labels: &[Option<usize>], vis: &Vis, next_id: &mut usize, inherit: impl Fn(usize) -> bool) -> (Vec<Option<usize>>, Vec<usize>) {
     let mut new = vec![None; NP * NP];
     let mut moved = Vec::new();
     for p in 0..NP * NP {
         let Some(d) = vis.d[p].filter(|_| moving(vis.d[p])) else { continue };
         let mut w: Vec<(usize, f32)> = Vec::new();
         for (q, wq) in source(p, d) {
-            if let Some(k) = labels[q] {
+            if let Some(k) = labels[q].filter(|&k| inherit(k)) {
                 match w.iter_mut().find(|e| e.0 == k) {
                     Some(e) => e.1 += wq,
                     None => w.push((k, wq)),
@@ -102,6 +103,12 @@ pub struct Track {
     pub trace: f64,
     pub color: [f64; 3],
     pub owner: Vec<usize>, // memberships per true id + 1 (index 0 = background); scoring only
+    // L2b tracker state (learner side, no ground truth).
+    pub missed: usize,                  // consecutive frames without motion or appearance support
+    pub dead: bool,                     // killed: labels removed, never inherited again
+    pub(crate) v: (isize, isize),                // px displacement in the last supported frame (0 if it was still)
+    pub(crate) off: (isize, isize),              // sub-patch remainder of carried motion
+    pub(crate) tmpl: Vec<(usize, Vec<f32>)>,     // footprint pixels (brightness-normalized) at the last supported frame
 }
 
 impl Track {
@@ -113,7 +120,7 @@ impl Track {
         self.color.iter().map(|&c| (c / self.frames as f64) as f32).collect()
     }
     /// Majority true id (-1 = background) and the fraction of memberships it holds.
-    fn majority(&self) -> (i8, f32) {
+    pub fn majority(&self) -> (i8, f32) {
         let (i, &n) = self.owner.iter().enumerate().max_by_key(|&(i, &n)| (n, std::cmp::Reverse(i))).unwrap();
         (i as i8 - 1, n as f32 / self.owner.iter().sum::<usize>().max(1) as f32)
     }
@@ -135,11 +142,35 @@ pub fn patch_owners(t: &Truth) -> Vec<i8> {
         .collect()
 }
 
+// L2b settings, fixed before any L2b result was seen.
+pub const CARRY_N: usize = 2; // carry an unsupported track by its last velocity for up to N frames; inheritable while missed <= N
+pub const KILL_M: usize = 5; // kill a track after M consecutive unsupported frames
+const APPEAR_MIN: f32 = 0.5; // appearance support: at least this fraction of template pixels agree (l1::VOTE_TOL)
+
+fn patch_px(f: &[f32], p: usize) -> Vec<f32> {
+    (0..P).flat_map(|y| { let i = ((p / NP * P + y) * PX + p % NP * P) * 3; f[i..i + P * 3].to_vec() }).collect()
+}
+
+/// Does the frame still show the track's template where it was last seen?
+fn appears(tmpl: &[(usize, Vec<f32>)], f: &[f32]) -> bool {
+    let (mut ok, mut n) = (0usize, 0usize);
+    for (p, px) in tmpl {
+        for (a, b) in patch_px(f, *p).chunks(3).zip(px.chunks(3)) {
+            ok += (a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>() < l1::VOTE_TOL) as usize;
+            n += 1;
+        }
+    }
+    n > 0 && ok as f32 >= APPEAR_MIN * n as f32
+}
+
 #[derive(Default)]
 pub struct Tracker {
     pub labels: Vec<Option<usize>>,
     pub tracks: Vec<Track>,
     pub cover: Vec<(i8, Option<usize>)>, // per frame and true object: (its id, track at its home patch)
+    /// Post-hoc L3 `directed` contact: Some(aim) = contact only with the patch "me" walks into (None if no-op).
+    /// None (L2 default) = within one patch of "me".
+    pub aim: Option<Option<usize>>,
 }
 
 impl Tracker {
@@ -150,9 +181,15 @@ impl Tracker {
     /// `self_prev`: L1's self patch before this step. `owner`/`homes` are ground truth, for scoring only.
     pub fn step(&mut self, vis: &Vis, trace: &[f32], self_prev: usize, next: &[f32], owner: &[i8], homes: &[(i8, usize)]) {
         let mut next_id = self.tracks.len();
-        let (new, moved) = segment(&self.labels, vis, &mut next_id);
+        let old = &self.tracks;
+        let (mut new, moved) = segment(&self.labels, vis, &mut next_id, |k| old[k].missed <= CARRY_N);
         self.tracks.resize(next_id, Track { owner: vec![0; N_OBJECTS + 1], ..Default::default() });
-        let near = |q: usize| (q % NP).abs_diff(self_prev % NP) <= 1 && (q / NP).abs_diff(self_prev / NP) <= 1;
+        self.support(&mut new, &moved, vis, next);
+        let aim = self.aim;
+        let near = |q: usize| match aim {
+            Some(t) => t == Some(q),
+            None => (q % NP).abs_diff(self_prev % NP) <= 1 && (q / NP).abs_diff(self_prev / NP) <= 1,
+        };
         let mut contact = vec![false; next_id];
         let mut alive = vec![Vec::new(); next_id];
         for p in 0..NP * NP {
@@ -189,6 +226,50 @@ impl Tracker {
         }
         self.cover.extend(homes.iter().map(|&(id, h)| (id, new[h])));
         self.labels = new;
+    }
+
+    /// L2b: a track is supported this frame if it moved or its template still matches. Unsupported tracks
+    /// are carried by their last velocity (up to CARRY_N frames) and killed after KILL_M frames.
+    fn support(&mut self, new: &mut [Option<usize>], moved: &[usize], vis: &Vis, next: &[f32]) {
+        let norm = l1::normalized(next);
+        let mut foot = vec![Vec::new(); self.tracks.len()];
+        for p in 0..NP * NP {
+            if let Some(k) = new[p] {
+                foot[k].push(p);
+            }
+        }
+        for (k, t) in self.tracks.iter_mut().enumerate().filter(|(_, t)| !t.dead) {
+            if moved.binary_search(&k).is_ok() {
+                let ds: Vec<(isize, isize)> = foot[k].iter().filter_map(|&p| vis.d[p].filter(|_| moving(vis.d[p]))).collect();
+                let n = ds.len().max(1) as isize;
+                (t.v, t.missed, t.off) = ((ds.iter().map(|d| d.0).sum::<isize>() / n, ds.iter().map(|d| d.1).sum::<isize>() / n), 0, (0, 0));
+            } else if !foot[k].is_empty() && appears(&t.tmpl, &norm) {
+                (t.v, t.missed, t.off) = ((0, 0), 0, (0, 0));
+            } else {
+                t.missed += 1;
+                if t.missed <= CARRY_N && t.v != (0, 0) && !foot[k].is_empty() {
+                    t.off = (t.off.0 + t.v.0, t.off.1 + t.v.1);
+                    let s = ((t.off.0 + P as isize / 2).div_euclid(P as isize), (t.off.1 + P as isize / 2).div_euclid(P as isize));
+                    t.off = (t.off.0 - s.0 * P as isize, t.off.1 - s.1 * P as isize);
+                    let from = std::mem::take(&mut foot[k]);
+                    from.iter().for_each(|&p| new[p] = None);
+                    for p in from {
+                        let (x, y) = ((p % NP) as isize + s.0, (p / NP) as isize + s.1);
+                        let q = y as usize * NP + x as usize;
+                        if x >= 0 && y >= 0 && x < NP as isize && y < NP as isize && new[q].is_none() {
+                            new[q] = Some(k);
+                            foot[k].push(q);
+                        }
+                    }
+                }
+                if t.missed >= KILL_M || foot[k].is_empty() {
+                    foot[k].iter().for_each(|&p| new[p] = None);
+                    t.dead = true;
+                }
+                continue;
+            }
+            t.tmpl = foot[k].iter().map(|&p| (p, patch_px(&norm, p))).collect();
+        }
     }
 }
 
@@ -276,47 +357,72 @@ pub fn ari(a: &[usize], b: &[usize]) -> f64 {
     if max == exp { 1.0 } else { (index - exp) / (max - exp) }
 }
 
-struct SeedResult {
-    tracks: usize,
-    fragments: usize,
-    k: usize,
-    k_color: usize,
-    ari: f64,
-    ari_color: f64,
-    ari_random: f64,
-    self_precision: f32, // fraction of the self-cluster that is the body
-    self_recall: f32,    // fraction of body tracks in the self-cluster
-    purity: [f32; 5],    // membership-weighted, by the track's majority kind
-    coverage: [f32; 4],  // fraction of frames an object's home patch is held by a track whose majority it is
-    table: Vec<String>,
+pub struct SeedResult {
+    pub tracks: usize,
+    pub fragments: usize,
+    pub k: usize,
+    pub k_color: usize,
+    pub ari: f64,
+    pub ari_color: f64,
+    pub ari_random: f64,
+    pub self_precision: f32, // fraction of the self-cluster that is the body
+    pub self_recall: f32,    // fraction of body tracks in the self-cluster
+    pub purity: [f32; 5],    // membership-weighted, by the track's majority kind
+    pub coverage: [f32; 4],  // fraction of frames an object's home patch is held by a track whose majority it is
+    pub table: Vec<String>,
+    // L3 block metrics (fixed before any L3 run). A "still cluster" is one where tracks of majority kind
+    // background or static item are > 50% of members.
+    pub blocks: usize,     // clustered block tracks
+    pub block_share: f32,  // share of block tracks in the cluster holding most of them
+    pub block_purity: f32, // block fraction of that cluster
+    pub block_apart: f32,  // share of block tracks outside still clusters
+    pub pushable: bool,    // >= MIN_BLOCKS block tracks, >= 70% of them in one cluster with <= 30% non-block members
+}
+
+const MIN_BLOCKS: usize = 3;
+
+pub fn kind(id: i8) -> usize {
+    Truth::kind(&crate::pixel::World::new(0).truth(), id)
+}
+
+/// Every object's (true id, home patch). Scoring only.
+pub fn homes(t: &Truth) -> Vec<(i8, usize)> {
+    std::iter::once(t.body).chain(t.blocks.iter().copied()).chain(t.distractors.iter().copied()).chain(t.items.iter().copied()).enumerate().map(|(i, p)| (i as i8, Truth::home(p).1 * NP + Truth::home(p).0)).collect()
+}
+
+/// Adds one episode's coverage and purity counts (scoring only).
+pub fn tally(tr: &Tracker, cov: &mut [(usize, usize); 4], pur: &mut [(usize, usize); 5]) {
+    for &(id, k) in &tr.cover {
+        let c = &mut cov[kind(id)];
+        c.1 += 1;
+        c.0 += k.is_some_and(|k| tr.tracks[k].majority().0 == id) as usize;
+    }
+    for t in &tr.tracks {
+        let (id, _) = t.majority();
+        let p = &mut pur[kind(id)];
+        p.0 += t.owner[(id + 1) as usize];
+        p.1 += t.owner.iter().sum::<usize>();
+    }
 }
 
 fn run(seed: u64, m: Mode) -> SeedResult {
     let (mut cont, mut r) = l1::train(seed, m);
     let mut all: Vec<Track> = Vec::new();
     let (mut cov, mut pur) = ([(0usize, 0usize); 4], [(0usize, 0usize); 5]);
-    let kind = |id: i8| Truth::kind(&crate::pixel::World::new(0).truth(), id);
     for s in l1::test_seeds(seed) {
         let mut tr = Tracker::new();
         l1::episode_in(s, m, &mut cont, &mut r, |st, _| {
             let self_prev = (0..NP * NP).fold(0, |b, p| if st.trace_before[p] > st.trace_before[b] { p } else { b });
-            let t = &st.after;
-            let homes: Vec<(i8, usize)> = std::iter::once(t.body).chain(t.blocks.iter().copied()).chain(t.distractors.iter().copied()).chain(t.items.iter().copied()).enumerate().map(|(i, p)| (i as i8, Truth::home(p).1 * NP + Truth::home(p).0)).collect();
-            tr.step(st.vis, st.trace, self_prev, st.next, &patch_owners(t), &homes);
+            tr.step(st.vis, st.trace, self_prev, st.next, &patch_owners(&st.after), &homes(&st.after));
         });
-        for &(id, k) in &tr.cover {
-            let c = &mut cov[kind(id)];
-            c.1 += 1;
-            c.0 += k.is_some_and(|k| tr.tracks[k].majority().0 == id) as usize;
-        }
-        for t in &tr.tracks {
-            let (id, _) = t.majority();
-            let p = &mut pur[kind(id)];
-            p.0 += t.owner[(id + 1) as usize];
-            p.1 += t.owner.iter().sum::<usize>();
-        }
+        tally(&tr, &mut cov, &mut pur);
         all.extend(tr.tracks);
     }
+    cluster(seed, &all, cov, pur)
+}
+
+/// Clusters the tracks of one seed by behavior and scores the result against ground truth.
+pub fn cluster(seed: u64, all: &[Track], cov: [(usize, usize); 4], pur: [(usize, usize); 5]) -> SeedResult {
     let fragments = all.iter().filter(|t| t.frames < MIN_LIFE).count();
     let objs: Vec<&Track> = all.iter().filter(|t| t.frames >= MIN_LIFE).collect();
     let truth: Vec<usize> = objs.iter().map(|t| kind(t.majority().0)).collect();
@@ -331,14 +437,19 @@ fn run(seed: u64, m: Mode) -> SeedResult {
         (v.iter().sum::<f32>() / v.len().max(1) as f32, v.len())
     };
     let me = (0..k).max_by(|&a, &b| mean(a, 0).0.total_cmp(&mean(b, 0).0)).unwrap();
-    let in_me = |kd: usize| (0..objs.len()).filter(|&i| lab[i] == me && truth[i] == kd).count();
+    let count = |j: usize, kd: &dyn Fn(usize) -> bool| (0..objs.len()).filter(|&i| lab[i] == j && kd(truth[i])).count();
+    let in_me = |kd: usize| count(me, &|t| t == kd);
     let n_body = truth.iter().filter(|&&t| t == 0).count();
     let table = (0..k)
         .map(|j| {
-            let comp: Vec<String> = (0..5).map(|kd| (0..objs.len()).filter(|&i| lab[i] == j && truth[i] == kd).count()).zip(KINDS).filter(|(n, _)| *n > 0).map(|(n, s)| format!("{n} {s}")).collect();
+            let comp: Vec<String> = (0..5).map(|kd| count(j, &|t| t == kd)).zip(KINDS).filter(|(n, _)| *n > 0).map(|(n, s)| format!("{n} {s}")).collect();
             format!("| {seed} | {j}{} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {} |", if j == me { " (self)" } else { "" }, mean(j, 0).1, mean(j, 0).0, mean(j, 1).0, mean(j, 2).0, mean(j, 3).0, comp.join(", "))
         })
         .collect();
+    let blocks = truth.iter().filter(|&&t| t == 1).count();
+    let bj = (0..k).max_by_key(|&j| (count(j, &|t| t == 1), std::cmp::Reverse(j))).unwrap();
+    let (nb, nj) = (count(bj, &|t| t == 1), mean(bj, 0).1);
+    let still = |j: usize| 2 * count(j, &|t| t >= 3) > mean(j, 0).1;
     let frac = |(a, b): (usize, usize)| if b == 0 { f32::NAN } else { a as f32 / b as f32 };
     SeedResult {
         tracks: all.len(),
@@ -353,6 +464,11 @@ fn run(seed: u64, m: Mode) -> SeedResult {
         purity: pur.map(frac),
         coverage: [0, 1, 2, 3].map(|i| frac(cov[i])),
         table,
+        blocks,
+        block_share: frac((nb, blocks)),
+        block_purity: frac((nb, nj)),
+        block_apart: frac(((0..k).filter(|&j| !still(j)).map(|j| count(j, &|t| t == 1)).sum(), blocks)),
+        pushable: blocks >= MIN_BLOCKS && 10 * nb >= 7 * blocks && 10 * (nj - nb) <= 3 * nj,
     }
 }
 
@@ -374,6 +490,7 @@ pub fn main(seeds: &[u64], m: Mode) {
     println!("| baseline: appearance (mean color) | {:?} | {} |", rs.iter().map(|r| r.k_color).collect::<Vec<_>>(), col(&|r| r.ari_color as f32));
     println!("| baseline: random labels, same k | {:?} | {} |", rs.iter().map(|r| r.k).collect::<Vec<_>>(), col(&|r| r.ari_random as f32));
     println!("\nSelf-cluster (highest mean trace): fraction that is the body {}; fraction of body tracks in it {}.", col(&|r| r.self_precision), col(&|r| r.self_recall));
+    println!("Block tracks clustered {:?}; share in their main cluster {} (block purity {}); outside still clusters {}; pushable kind discovered {}/{}.", rs.iter().map(|r| r.blocks).collect::<Vec<_>>(), col(&|r| r.block_share), col(&|r| r.block_purity), col(&|r| r.block_apart), rs.iter().filter(|r| r.pushable).count(), rs.len());
     println!("\n| seed | cluster | n | trace | moving | P(move|no contact) | P(move|contact) | true composition |\n|---|---|---|---|---|---|---|---|");
     rs.iter().flat_map(|r| &r.table).for_each(|l| println!("{l}"));
     println!("total time {:.1}s", start.elapsed().as_secs_f32());
@@ -397,11 +514,11 @@ mod tests {
     fn grouping_merges_patches_that_move_together_and_splits_ones_that_dont() {
         let p = 5 * NP + 5;
         let mut id = 0;
-        let (l, moved) = segment(&vec![None; NP * NP], &vis(&[(p, (4, 0)), (p + 1, (4, 0)), (p + NP, (0, 4))]), &mut id);
+        let (l, moved) = segment(&vec![None; NP * NP], &vis(&[(p, (4, 0)), (p + 1, (4, 0)), (p + NP, (0, 4))]), &mut id, |_| true);
         assert_eq!((l[p], l[p + 1], moved.len()), (Some(0), Some(0), 2));
         assert!(l[p + NP].is_some() && l[p + NP] != l[p], "same neighbors, different motion: two objects");
         // Next frame: object 0 moves one patch right, object 1 stays. Labels follow the motion.
-        let (l2, moved) = segment(&l, &vis(&[(p + 1, (4, 0)), (p + 2, (4, 0))]), &mut id);
+        let (l2, moved) = segment(&l, &vis(&[(p + 1, (4, 0)), (p + 2, (4, 0))]), &mut id, |_| true);
         assert_eq!((l2[p], l2[p + 1], l2[p + 2]), (None, Some(0), Some(0)), "left-behind patch dropped");
         assert_eq!((l2[p + NP], moved), (l[p + NP], vec![0]), "a still object keeps its label");
         assert_eq!(id, 2);
@@ -429,6 +546,50 @@ mod tests {
         assert_eq!(fx, vec![0.5, 1.0, 5.0 / 6.0, 0.5], "X: always moves, never touched");
         assert_eq!(fy, vec![0.5, 0.5, 0.5, 3.0 / 6.0], "Y: in contact 4 times, moved twice");
         assert_eq!(tr.tracks[0].contact, 4);
+    }
+
+    fn noise(r: &mut Rng) -> Vec<f32> {
+        (0..FRAME).map(|_| r.uniform()).collect()
+    }
+
+    #[test]
+    fn unsupported_track_is_carried_by_its_velocity_and_picked_up_again() {
+        // Born moving right at p; then 2 frames where its patch is UNMATCHED and the pixels change (no
+        // support): the label is carried one patch right per frame. Motion resumes from there: same track.
+        let (mut tr, mut r) = (Tracker::new(), Rng::new(7));
+        let (trace, owner, p) = (vec![0f32; NP * NP], vec![-1i8; NP * NP], 5 * NP + 3);
+        tr.step(&vis(&[(p, (4, 0))]), &trace, 0, &noise(&mut r), &owner, &[]);
+        for i in 1..=2 {
+            let mut v = vis(&[]);
+            v.d[p + i - 1] = None;
+            v.sym[p + i - 1] = 25;
+            tr.step(&v, &trace, 0, &noise(&mut r), &owner, &[]);
+            assert_eq!((tr.labels[p + i], tr.labels[p + i - 1], tr.tracks[0].missed), (Some(0), None, i), "carried on frame {i}");
+        }
+        tr.step(&vis(&[(p + 3, (4, 0))]), &trace, 0, &noise(&mut r), &owner, &[]);
+        assert_eq!((tr.tracks.len(), tr.labels[p + 3], tr.tracks[0].missed), (1, Some(0), 0));
+    }
+
+    #[test]
+    fn ghost_cannot_take_over_motion_and_is_killed_after_m_frames() {
+        let (mut tr, mut r) = (Tracker::new(), Rng::new(8));
+        let (trace, owner, p) = (vec![0f32; NP * NP], vec![-1i8; NP * NP], 5 * NP + 3);
+        tr.step(&vis(&[(p, (4, 0))]), &trace, 0, &noise(&mut r), &owner, &[]);
+        // The object vanished undetected: everything looks still, its pixels changed. Carried CARRY_N frames, then parked.
+        for _ in 0..CARRY_N + 1 {
+            tr.step(&vis(&[]), &trace, 0, &noise(&mut r), &owner, &[]);
+        }
+        let g = p + CARRY_N;
+        assert_eq!((tr.labels[g], tr.tracks[0].missed), (Some(0), CARRY_N + 1));
+        // A passing object moves down out of the ghost's patch: it must not inherit the ghost's label.
+        tr.step(&vis(&[(g + NP, (0, 4))]), &trace, 0, &noise(&mut r), &owner, &[]);
+        assert_eq!(tr.labels[g + NP], Some(1), "no takeover: a new track is born");
+        while tr.tracks[0].missed < KILL_M - 1 {
+            tr.step(&vis(&[]), &trace, 0, &noise(&mut r), &owner, &[]);
+            assert!(!tr.tracks[0].dead);
+        }
+        tr.step(&vis(&[]), &trace, 0, &noise(&mut r), &owner, &[]);
+        assert!(tr.tracks[0].dead && !tr.labels.contains(&Some(0)), "killed after KILL_M unsupported frames");
     }
 
     #[test]

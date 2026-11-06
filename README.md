@@ -292,6 +292,28 @@ L2: objects by common fate (adjacent patches that keep moving together get track
 - Things that never move are never segmented by motion (static item coverage 2-6%). Common fate cannot find them. Finding them needs appearance or contact.
 - Next: fix the tracker (carry tracks through unmatched frames, kill ghosts). Then discover pushable through interaction: the agent should push things on purpose, which is where curiosity meets L2.
 
+## Agent L2b + L3 (done): ghost fix works, purposeful pushing does not (yet) (`agent/src/l3.rs`)
+
+L2b fixes the tracker. It carries an unsupported track by its last velocity for up to 2 frames, lets only fresh tracks (missed ≤ 2) be inherited by a moving patch, and kills a track after 5 unsupported frames. All settings were fixed in advance.
+
+| | cells 1-3 | cells 4-6 | subpixel 1-3 | subpixel 4-6 |
+|---|---|---|---|---|
+| ARI, kinds from behavior (before → after) | 0.69 → **0.74** | 0.71 → **0.85** | 0.36 → **0.54** | 0.32 → **0.50** |
+| share of self cluster that is the body | 1.00 → 1.00 | 1.00 → 1.00 | 0.29 → 0.61 | 0.40 → 0.65 |
+| body coverage | 0.84 → 0.90 | 0.90 → 0.93 | 0.17 → 0.35 | 0.19 → 0.38 |
+
+L3 tests a curious policy: drive toward the least-known object and touch it (contact-outcome learning progress), using only the learner's own self-estimate and tracks. It is compared with random, over 25 fresh worlds x 200 steps per seed. "Pushable discovered" was defined in advance: ≥70% of block tracks in one cluster that holds ≤30% non-block tracks.
+
+| cells, seeds 1-3 | block contacts/1k | distractor/1k | pushes/1k | self found | ARI | pushable |
+|---|---|---|---|---|---|---|
+| random | 109 | 141 | 18.0 | 88.9% | 0.82 | 0/3 |
+| curious | 113 | 275 | 20.8 | 87.2% | 0.76 | 0/3 |
+
+- This failed as pre-registered, on both seed sets and both worlds. Curiosity chased distractors: their contacts doubled, because every re-born distractor track starts "unknown". Pushes rose only modestly.
+- A post-hoc diagnosis found the root cause in the feature. "Contact" meant any of 8 neighbouring patches, so block tracks scored P(move|contact) 0.22-0.29, below background tracks at 0.35. A post-hoc "directed" contact (the thing is in the patch the self walks into) lets even random separate blocks in 2/3 cell seeds. Curious did not confirm on fresh seeds. Treat this as a lead, not a result.
+- Acting on purpose costs self-localization: -1.5 points on cells, and -6 to -7.5 points on subpixel.
+- The lesson: curiosity must work at the level of kinds, not instances. Once it knows what distractors do, a new distractor is not novel. That is the keyframe idea applied to objects: kinds as keyframes, curiosity on a kind's uncertainty.
+
 ## Next stages
 
 1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).

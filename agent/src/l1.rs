@@ -34,13 +34,13 @@ pub const UNMATCHED: u8 = 9;
 const MATCH_MSE: f32 = 0.01; // best-match mean squared error above this = UNMATCHED
 
 // Evaluation settings, fixed before any results were seen.
-const EP_LEN: usize = 200;
+pub const EP_LEN: usize = 200;
 const TRAIN_EPISODES: usize = 100; // N = 20,000 random-action learning steps per training seed
 const TEST_EPISODES: usize = 10; // 2,000 test steps, fresh worlds, learning continues
 const LAMBDA: f32 = 0.8;
 // L1b settings, fixed before any subpixel result was seen.
 pub const R: isize = 4; // pixel search radius
-const VOTE_TOL: f32 = 0.05; // a pixel agrees if its 3-channel squared error (brightness-normalized) is under this
+pub const VOTE_TOL: f32 = 0.05; // a pixel agrees if its 3-channel squared error (brightness-normalized) is under this
 const VOTE_MIN: usize = 8; // fewer agreeing pixels (of P*P) than this = UNMATCHED
 
 /// What vision runs on which world. `SubCoarse` = post-hoc direction-only symbols (see main).
@@ -136,7 +136,7 @@ pub fn disp(f: u8) -> (isize, isize) {
     (f as isize % 3 - 1, f as isize / 3 - 1)
 }
 
-fn normalized(f: &[f32]) -> Vec<f32> {
+pub fn normalized(f: &[f32]) -> Vec<f32> {
     let m = f.iter().sum::<f32>() / f.len() as f32 + 1e-6;
     f.iter().map(|v| v / m).collect()
 }
@@ -174,6 +174,7 @@ pub fn flow(prev: &[f32], next: &[f32]) -> Vec<u8> {
 }
 
 /// Location-invariant counts of flow given action, pooled over all patches.
+#[derive(Clone)]
 pub struct Contingency {
     c: Vec<Vec<f64>>, // [action][flow symbol]
 }
