@@ -282,6 +282,7 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 
 - The win rule (never-shown ≥ chance + 30 and above direct-only) is met. In every seed, the 40 form-local categories collapse into exactly the 10 digit concepts, so pairings never seen together match as well as shown ones.
 - The limit is within-form recognition (Latin glyphs 77.8%, the other forms about 96-97%).
+- Names-budget curve (`CONCEPT_NAMES=k`, all values reported, none selected), never-shown pairings, mean of 3 seeds: k = 1 gives 51.6%, k = 2 gives 60.6%, k = 5 gives 75.0%, k = 20 gives 82.0%. Direct-pairs-only stays at 9-10% throughout. The hub finds 9.7-10 concepts at every k. With 1 named example per digit per form, it is still 5x chance. Accuracy tracks within-form recognition (Latin 49.5% at k = 1, 77.8% at k = 20).
 - Caveats: Devanagari has only 2 real font designs on this system, so its split is by weight, and its 97% is optimistic. The hub is easy when per-form recognizers are good. Noisy per-form clustering (no names) would stress it. Nobody has listened to the Hindi clips for naturalness.
 
 ## Benchmarks on real data (done): EMNIST handwriting and Speech Commands voices

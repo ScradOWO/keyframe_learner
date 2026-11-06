@@ -31,6 +31,11 @@ const HINDI: [&str; 10] = ["शून्य", "एक", "दो", "तीन", "
 
 // Settings fixed before any run.
 const NAMES: usize = 20; // named samples per digit per form (stage 9's best k)
+
+/// NAMES, or the CONCEPT_NAMES environment variable (for the names-budget curve).
+fn names() -> usize {
+    std::env::var("CONCEPT_NAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(NAMES)
+}
 const PAIRS_PER_TYPE: usize = 2000; // teaching pairs per shown pair type
 const MIN_COUNT: f32 = 5.0; // a link needs at least this many co-occurrences
 const MIN_PMI: f32 = 1.0; // ... and at least this PMI, in bits
@@ -263,7 +268,7 @@ fn run(forms: &[Form], eval: Split, seed: u64) -> Vec<(String, f32)> {
             for i in (1..v.len()).rev() {
                 v.swap(i, rng.below(i + 1));
             }
-            named.extend(v.into_iter().take(NAMES));
+            named.extend(v.into_iter().take(names()));
         }
         for i in (1..named.len()).rev() {
             named.swap(i, rng.below(i + 1));
@@ -349,7 +354,7 @@ pub fn main(args: &[String]) {
         );
     }
     println!("devanagari fonts: {} files; groups (styles) {:?}", devanagari_fonts().len(), forms[DEV].groups);
-    println!("data ready in {:.1}s | {eval:?}, {seeds} seed(s), names {NAMES}, pairs/type {PAIRS_PER_TYPE}, min count {MIN_COUNT}, min PMI {MIN_PMI}\n", t.elapsed().as_secs_f32());
+    println!("data ready in {:.1}s | {eval:?}, {seeds} seed(s), names {}, pairs/type {PAIRS_PER_TYPE}, min count {MIN_COUNT}, min PMI {MIN_PMI}\n", t.elapsed().as_secs_f32(), names());
     let runs: Vec<Vec<(String, f32)>> = (0..seeds).map(|s| run(&forms, eval, s)).collect();
     println!("{:<62} {:>7} {:>7} {:>7}", format!("metric ({eval:?}, %)"), "mean", "min", "max");
     for (i, (name, _)) in runs[0].iter().enumerate() {
