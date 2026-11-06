@@ -18,6 +18,7 @@
 //!   errbits=X  bits per wrong label in sleep's MDL (0 = log2(#labels); larger = discriminative sleep)
 //!   emnist  real handwriting (EMNIST letters then digits, official test split as exam), image only
 //!   speech  real voices: espeak letters, then Speech Commands digits (official speaker-disjoint test), audio only
+//!   concept [val|N]  shared concept layer: digits as Latin/Devanagari glyphs and English/Hindi speech (src/concept.rs)
 
 use keyframe::{audio, baseline, data, encoder, model};
 
@@ -375,6 +376,9 @@ fn print_table(runs: &[Vec<(String, f32)>], eval: Split) {
 fn main() {
     let t = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "concept") {
+        return keyframe::concept::main(&args[1..]);
+    }
     let flag = |f: &str| args.iter().any(|a| a == f);
     let feat = match (flag("enc"), flag("cooc"), flag("ssl")) {
         (false, ..) => Features::Raw,

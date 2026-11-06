@@ -12,7 +12,7 @@ const HOP: usize = 256;
 
 const ACCENTS: [&str; 8] = ["en-gb", "en-us", "en-gb-scotland", "en-gb-x-gbclan", "en-gb-x-rp", "en-gb-x-gbcwmd", "en-029", "en-us-nyc"];
 // Speaker identities. Exams hold out whole speakers (see data::split_of), never just clips.
-const SPEAKERS: [&str; 38] = [
+pub const SPEAKERS: [&str; 38] = [
     "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "f1", "f2", "f3", "f4", "f5", "adam", "Alex", "Alicia", "Andrea", "Andy",
     "Annie", "aunty", "belinda", "benjamin", "caleb", "david", "ed", "edward", "grandma", "grandpa", "ian", "john", "linda",
     "max", "Michael", "paul", "quincy", "rob", "robert", "steph",
@@ -24,7 +24,13 @@ const SPEAKERS: [&str; 38] = [
 /// datasets/espeak/ (not in git); every later run reads identical audio.
 pub fn synth(voice: &str, text: &str) -> Option<Vec<f32>> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("datasets/espeak");
-    let safe = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '+' { c } else { '_' }).collect::<String>();
+    // Non-ASCII chars (Hindi words) become their code point, so different words never share a cache file.
+    // ASCII texts map exactly as before, so existing cache files stay valid.
+    let safe = |s: &str| {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '+' { c.to_string() } else if c.is_ascii() { "_".into() } else { format!("u{:x}", c as u32) })
+            .collect::<String>()
+    };
     let path = dir.join(format!("{}__{}.wav", safe(voice), safe(text)));
     let b = match std::fs::read(&path) {
         Ok(b) => b,
@@ -79,7 +85,7 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 }
 
 /// Triangular mel filters, 60 Hz to 8 kHz.
-fn mel_bank() -> Vec<Vec<(usize, f32)>> {
+pub fn mel_bank() -> Vec<Vec<(usize, f32)>> {
     let mel = |f: f32| 2595.0 * (1.0 + f / 700.0).log10();
     let hz = |m: f32| 700.0 * (10f32.powf(m / 2595.0) - 1.0);
     let (lo, hi) = (mel(60.0), mel(8000.0));

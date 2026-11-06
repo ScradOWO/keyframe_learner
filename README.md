@@ -14,6 +14,7 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
 | Memory pruning | none of boundary / coverage / error stores beats a random sample | episodic gains need most of replay |
 | Pixel-world learner | finds itself (92-94%; 94% subpixel with perception v2), kinds by behavior, "moves unless blocked" physics, fair-test planning wins (L5c 62-71% vs greedy 55%), spoken words grounded (all 4 bound), box instructions 32-37% | 2D toy world; perception and object choice remain the bottleneck; curiosity policies never beat random at discovering kinds |
 | ARC-AGI-1 | 12.0% evaluation (0.2% at the start) with an MDL-ranked object DSL; a learned prior halves search nodes | library learning found nothing worth compressing; far from frontier systems |
+| Concepts across scripts and languages | never-shown pairings (७ → \"seven\") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
 | Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
 
 ## Data
@@ -265,6 +266,24 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 
 - Error-driven store (condensed-NN style: episodes the keyframes misrecognize first, then random fill), budgets fixed. Also worse than random: EMNIST 5/10/25% gives 72.7 / 74.1 / 77.3 vs 79.5 / 80.6 / 81.7, and speech 52.4 / 56.4 / 67.3 vs 65.5 / 70.3 / 75.7. On fonts it is within about 2 points either way.
 - Three targeted rules (boundary, coverage, errors) all lose to a random sample, and for the same reason: targeted episodes are atypical. A fallback store has to look like the data.
+## Stage 12 (done): one concept across scripts and languages (`src/concept.rs`, `cargo run --release -- concept [val|3]`)
+
+- Four forms of each digit 0-9: the Latin glyph "7", the Devanagari glyph "७", spoken English "seven", and spoken Hindi "सात" (espeak `hi`).
+- Each form has its own keyframe memory on raw input. It gets per-form IDs from 20 named samples per digit, randomly permuted per form, so IDs mean nothing across forms.
+- A teacher shows pairs of forms of the same digit. Some pair types are never shown (Devanagari ↔ English, Latin ↔ Hindi); an assertion in the curriculum enforces it.
+- Concept hub: co-occurrence counts, mutual-best links (count ≥ 5, PMI ≥ 1 bit), then transitive closure. Settings were fixed before the first run. Exam run once, 3 seeds.
+
+| exam, % | hub | direct pairs only | hub, shuffled pairs |
+|---|---|---|---|
+| shown pair types | 81.3 | 82.6 | 10.1 |
+| **never-shown pair types** | **82.0** | 10.0 | 8.6 |
+| ७ → English "seven" / reverse | 93.9 / 92.9 | 8.3 / 9.1 | 5.6 / 10.8 |
+| Latin → Hindi / reverse | 73.4 / 67.7 | 9.7 / 13.0 | 9.6 / 8.3 |
+
+- The win rule (never-shown ≥ chance + 30 and above direct-only) is met. In every seed, the 40 form-local categories collapse into exactly the 10 digit concepts, so pairings never seen together match as well as shown ones.
+- The limit is within-form recognition (Latin glyphs 77.8%, the other forms about 96-97%).
+- Caveats: Devanagari has only 2 real font designs on this system, so its split is by weight, and its 97% is optimistic. The hub is easy when per-form recognizers are good. Noisy per-form clustering (no names) would stress it. Nobody has listened to the Hindi clips for naturalness.
+
 ## Benchmarks on real data (done): EMNIST handwriting and Speech Commands voices
 
 The protocol is unchanged: letters then digits, settings fixed from earlier stages (nothing re-tuned), 3 seeds, official test splits as exams. EMNIST: 500 training and 400 test images per class, image only (`emnist` mode). Speech: espeak letters, then Speech Commands v2 digits (real voices, official speaker-disjoint test, about 400 per digit), audio only (`speech` mode). The episodic fallback (stage 11) is reported over all classes, at a margin of 256 bits.

@@ -64,7 +64,7 @@ fn font_files() -> Vec<(String, String)> {
 }
 
 /// Render `ch` MNIST-style: fit in a 20x20 box, centered in 28x28, values in [0,1].
-fn render(font: &FontVec, ch: char) -> Option<Vec<f32>> {
+pub fn render(font: &FontVec, ch: char) -> Option<Vec<f32>> {
     let id = font.glyph_id(ch);
     if id.0 == 0 {
         return None;
