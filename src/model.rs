@@ -249,20 +249,44 @@ impl Model {
         best.iter().find(|(_, l)| *l != l0).map_or(f32::INFINITY, |(b, _)| *b) - b0
     }
 
-    /// A pruned episodic store: `frac` of the replay buffer, per label. `boundary` keeps the episodes with the
-    /// smallest keyframe margin (the close calls); otherwise a seeded random subset of the same size.
-    pub fn episode_subset(&self, frac: f32, boundary: bool, seed: u64) -> Vec<usize> {
+    /// A pruned episodic store: `frac` of the replay buffer, per label.
+    /// Boundary: the episodes with the smallest keyframe margin (the close calls). Random: a seeded subset.
+    /// Coverage: greedy k-center (farthest-point) on sparse-code overlap, so kept episodes span the label's inputs.
+    pub fn episode_subset(&self, frac: f32, how: Pick, seed: u64) -> Vec<usize> {
         let mut by: std::collections::BTreeMap<usize, Vec<(f32, usize)>> = std::collections::BTreeMap::new();
         let mut r = Rng::new(seed);
         for (t, (h, l)) in self.replay.iter().enumerate() {
-            let key = if boundary { self.margin_of(h) } else { r.uniform() };
+            let key = match how {
+                Pick::Boundary => self.margin_of(h),
+                Pick::Random | Pick::Coverage => r.uniform(),
+            };
             by.entry(*l).or_default().push((key, t));
         }
         let mut out = Vec::new();
         for v in by.values_mut() {
             v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let k = ((v.len() as f32 * frac).ceil() as usize).max(1);
-            out.extend(v.iter().take(k).map(|x| x.1));
+            let k = ((v.len() as f32 * frac).ceil() as usize).max(1).min(v.len());
+            if how != Pick::Coverage {
+                out.extend(v.iter().take(k).map(|x| x.1));
+                continue;
+            }
+            // Farthest-point: start from the first (random-ordered) episode, then repeatedly add the episode
+            // whose best overlap with anything kept is smallest.
+            let codes: Vec<&[u32]> = v.iter().map(|x| self.replay[x.1].0.as_slice()).collect();
+            let mut near = vec![0usize; v.len()]; // best overlap with the kept set
+            let mut kept = vec![false; v.len()];
+            let mut pick = 0;
+            for _ in 0..k {
+                kept[pick] = true;
+                out.push(v[pick].1);
+                for i in 0..v.len() {
+                    near[i] = near[i].max(overlap(codes[i], codes[pick]));
+                }
+                match (0..v.len()).filter(|&i| !kept[i]).min_by_key(|&i| (near[i], i)) {
+                    Some(i) => pick = i,
+                    None => break,
+                }
+            }
         }
         out.sort_unstable();
         out
@@ -278,21 +302,6 @@ impl Model {
         if rival - b0 >= margin_bits || self.replay.is_empty() {
             return (Some(l0), false);
         }
-        let overlap = |a: &[u32], b: &[u32]| -> usize {
-            let (mut i, mut j, mut n) = (0, 0, 0);
-            while i < a.len() && j < b.len() {
-                match a[i].cmp(&b[j]) {
-                    std::cmp::Ordering::Less => i += 1,
-                    std::cmp::Ordering::Greater => j += 1,
-                    std::cmp::Ordering::Equal => {
-                        n += 1;
-                        i += 1;
-                        j += 1;
-                    }
-                }
-            }
-            n
-        };
         let nn = match subset {
             None => self.replay.iter().max_by_key(|(r, _)| overlap(&h, r)).map(|(_, l)| *l),
             Some(idx) => idx.iter().map(|&t| &self.replay[t]).max_by_key(|(r, _)| overlap(&h, r)).map(|(_, l)| *l),
@@ -497,6 +506,31 @@ impl Model {
     }
 }
 
+/// How a pruned episodic store is chosen (see `Model::episode_subset`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    Boundary,
+    Random,
+    Coverage,
+}
+
+/// Number of shared active units between two sorted sparse codes.
+fn overlap(a: &[u32], b: &[u32]) -> usize {
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                n += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Bits to code k-of-d with no model: log2(C(d, k)).
 pub fn raw_bits(d: usize, k: usize) -> f32 {
     (0..k).map(|i| ((d - i) as f64 / (k - i) as f64).log2()).sum::<f64>() as f32
@@ -582,13 +616,16 @@ mod tests {
             m.learn(&blob(&mut r, &a), 0);
             m.learn(&blob(&mut r, &b), 1);
         }
-        let s = m.episode_subset(0.25, true, 0);
+        let s = m.episode_subset(0.25, Pick::Boundary, 0);
         assert_eq!(s.len(), 10, "25% of 20 per label");
         assert!(s.windows(2).all(|w| w[0] < w[1]));
         let all: Vec<usize> = (0..40).collect();
         let x = blob(&mut r, &a);
         assert_eq!(m.predict_with_episodes_in(&x, f32::INFINITY, Some(&all)), m.predict_with_episodes(&x, f32::INFINITY));
-        assert_eq!(m.episode_subset(0.25, false, 3), m.episode_subset(0.25, false, 3), "random subset is seeded");
+        assert_eq!(m.episode_subset(0.25, Pick::Random, 3), m.episode_subset(0.25, Pick::Random, 3), "random subset is seeded");
+        let c = m.episode_subset(0.25, Pick::Coverage, 3);
+        assert_eq!(c.len(), 10);
+        assert_eq!(c.iter().filter(|&&t| t % 2 == 0).count(), 5, "coverage keeps 5 per label (inputs alternate labels)");
     }
 
     #[test]

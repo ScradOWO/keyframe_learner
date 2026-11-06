@@ -237,11 +237,10 @@ fn run(seed: u64, cfg: Config, grades: &[Grade], sets: &[Set], eval: Split, name
                     }
                     // Pruned episodic store at the val-chosen margin: boundary (smallest-margin) vs random episodes.
                     for frac in EPISODE_KEEP {
-                        for boundary in [true, false] {
-                            let sub = m.kf.episode_subset(frac, boundary, seed + 7);
+                        for how in [model::Pick::Boundary, model::Pick::Random, model::Pick::Coverage] {
+                            let sub = m.kf.episode_subset(frac, how, seed + 7);
                             let acc = accuracy(|x| m.kf.predict_with_episodes_in(x, EPISODE_MARGIN, Some(&sub)).0, &test);
-                            let kind = if boundary { "boundary" } else { "random" };
-                            out.push((format!("g{gi} {} all episodes kept {:.0}% {kind}", m.name, frac * 100.0), acc));
+                            out.push((format!("g{gi} {} all episodes kept {:.0}% {how:?}", m.name, frac * 100.0), acc));
                         }
                     }
                 }

@@ -245,7 +245,8 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 - Boundary selection is worse than random on EMNIST and speech at every budget, and mixed on fonts. Close calls are mostly outliers and ambiguous examples. They cover the space badly.
 - Small stores can be worse than having no episodes. Routing a close call to a tiny store beats trusting the keyframe only when the store covers that region. On EMNIST and speech, 5-10% stores fall below keyframes alone.
 - So the episodic gain needs most of the replay: accuracy grows roughly with store size. The keyframe memory's compactness and the episodic fallback's accuracy trade off. No pruning rule tried here gets both.
-- Possible next step, not built: a coverage-based store (e.g. condensed nearest neighbour, or k-center on sparse codes) instead of margin-based selection.
+- Coverage-based store, tested after the above with budgets fixed: greedy k-center (farthest-point) on sparse-code overlap, per label. It is worse still. EMNIST 5/10/25%: coverage 72.8 / 75.4 / 79.2 vs random 79.5 / 80.6 / 81.7. Speech: 52.8 / 57.6 / 68.1 vs 65.5 / 70.2 / 75.7. On fonts all three are within about 1 point.
+- Farthest-point selection picks outliers, the same failure as margin selection. A plain random sample, which matches the data distribution, is the best store of the three. Selecting episodes by geometry or margin hurts. A density-aware rule would be needed (e.g. k-medoids, or keeping episodes the keyframes get wrong).
 
 ## Benchmarks on real data (done): EMNIST handwriting and Speech Commands voices
 
