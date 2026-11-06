@@ -30,6 +30,9 @@ const MLP_EPOCHS: usize = 15;
 const SWEEP_SEEDS: u64 = 2;
 /// Margins (bits) below which recognition consults episodic memory; fixed before any result was seen.
 const EPISODE_MARGINS: [f32; 5] = [0.0, 16.0, 64.0, 256.0, f32::INFINITY];
+/// Margin chosen on val in stage 11, and the replay fractions kept in the pruning test (fixed before running).
+const EPISODE_MARGIN: f32 = 256.0;
+const EPISODE_KEEP: [f32; 4] = [0.05, 0.10, 0.25, 1.0];
 
 type Set = (&'static str, Vec<Vec<Sample>>, usize, Vec<String>);
 
@@ -231,6 +234,15 @@ fn run(seed: u64, cfg: Config, grades: &[Grade], sets: &[Set], eval: Split, name
                         let routed = preds.iter().filter(|(_, e)| *e).count() as f32 / test.len().max(1) as f32 * 100.0;
                         out.push((format!("g{gi} {} all keyframe+episodes m={margin}", m.name), acc));
                         out.push((format!("g{gi} {} all % routed to episodes m={margin}", m.name), routed));
+                    }
+                    // Pruned episodic store at the val-chosen margin: boundary (smallest-margin) vs random episodes.
+                    for frac in EPISODE_KEEP {
+                        for boundary in [true, false] {
+                            let sub = m.kf.episode_subset(frac, boundary, seed + 7);
+                            let acc = accuracy(|x| m.kf.predict_with_episodes_in(x, EPISODE_MARGIN, Some(&sub)).0, &test);
+                            let kind = if boundary { "boundary" } else { "random" };
+                            out.push((format!("g{gi} {} all episodes kept {:.0}% {kind}", m.name, frac * 100.0), acc));
+                        }
                     }
                 }
             }

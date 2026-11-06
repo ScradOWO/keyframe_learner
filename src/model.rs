@@ -238,6 +238,38 @@ impl Model {
     /// Returns (label, whether episodic memory was consulted). margin_bits = 0 never consults it;
     /// f32::INFINITY always does.
     pub fn predict_with_episodes(&self, x: &[f32], margin_bits: f32) -> (Option<usize>, bool) {
+        self.predict_with_episodes_in(x, margin_bits, None)
+    }
+
+    /// Keyframe margin of a sparse code: bits of the best rival label minus bits of the best label.
+    fn margin_of(&self, h: &[u32]) -> f32 {
+        let mut best: Vec<(f32, usize)> = self.frames.iter().map(|f| (f.data_bits(h), f.label)).collect();
+        best.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let Some(&(b0, l0)) = best.first() else { return 0.0 };
+        best.iter().find(|(_, l)| *l != l0).map_or(f32::INFINITY, |(b, _)| *b) - b0
+    }
+
+    /// A pruned episodic store: `frac` of the replay buffer, per label. `boundary` keeps the episodes with the
+    /// smallest keyframe margin (the close calls); otherwise a seeded random subset of the same size.
+    pub fn episode_subset(&self, frac: f32, boundary: bool, seed: u64) -> Vec<usize> {
+        let mut by: std::collections::BTreeMap<usize, Vec<(f32, usize)>> = std::collections::BTreeMap::new();
+        let mut r = Rng::new(seed);
+        for (t, (h, l)) in self.replay.iter().enumerate() {
+            let key = if boundary { self.margin_of(h) } else { r.uniform() };
+            by.entry(*l).or_default().push((key, t));
+        }
+        let mut out = Vec::new();
+        for v in by.values_mut() {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let k = ((v.len() as f32 * frac).ceil() as usize).max(1);
+            out.extend(v.iter().take(k).map(|x| x.1));
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// As `predict_with_episodes`, but the episodic store is limited to `subset` (indices into replay).
+    pub fn predict_with_episodes_in(&self, x: &[f32], margin_bits: f32, subset: Option<&[usize]>) -> (Option<usize>, bool) {
         let h = self.expand(x);
         let mut best: Vec<(f32, usize)> = self.frames.iter().map(|f| (f.data_bits(&h), f.label)).collect();
         best.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -261,7 +293,10 @@ impl Model {
             }
             n
         };
-        let nn = self.replay.iter().max_by_key(|(r, _)| overlap(&h, r)).map(|(_, l)| *l);
+        let nn = match subset {
+            None => self.replay.iter().max_by_key(|(r, _)| overlap(&h, r)).map(|(_, l)| *l),
+            Some(idx) => idx.iter().map(|&t| &self.replay[t]).max_by_key(|(r, _)| overlap(&h, r)).map(|(_, l)| *l),
+        };
         (nn, true)
     }
 
@@ -536,6 +571,24 @@ mod tests {
         assert_eq!(m.predict_with_episodes(&x, 0.0), (Some(0), false), "margin 0 never consults episodes");
         assert_eq!(m.predict_with_episodes(&x, f32::INFINITY), (Some(0), true), "infinite margin always does, and 1-NN agrees here");
         assert_eq!(m.predict_with_episodes(&x, 0.0).0, m.predict(&x));
+    }
+
+    #[test]
+    fn episode_subset_keeps_fraction_per_label_and_full_matches_unpruned() {
+        let mut m = Model::new(Config::default(), 784, 1);
+        let mut r = Rng::new(12);
+        let (a, b) = halves();
+        for _ in 0..20 {
+            m.learn(&blob(&mut r, &a), 0);
+            m.learn(&blob(&mut r, &b), 1);
+        }
+        let s = m.episode_subset(0.25, true, 0);
+        assert_eq!(s.len(), 10, "25% of 20 per label");
+        assert!(s.windows(2).all(|w| w[0] < w[1]));
+        let all: Vec<usize> = (0..40).collect();
+        let x = blob(&mut r, &a);
+        assert_eq!(m.predict_with_episodes_in(&x, f32::INFINITY, Some(&all)), m.predict_with_episodes(&x, f32::INFINITY));
+        assert_eq!(m.episode_subset(0.25, false, 3), m.episode_subset(0.25, false, 3), "random subset is seeded");
     }
 
     #[test]

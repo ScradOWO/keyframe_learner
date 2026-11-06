@@ -231,6 +231,22 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 - The 4-point picture gap to 1-NN shrinks to about 1 point. Episodes are consulted on about a quarter of picture queries and 1 in 20 sound queries. That is how often the "cortex" is unsure.
 - The cost is real: the fallback needs the replay buffer, which today holds every input (the stage-3 shortcut). The memory saving of keyframes only survives if replay is pruned to the episodes that matter, for example those near decision boundaries. That is the next memory experiment.
 
+## Stage 11b (done, negative): pruning the episode store
+
+- Can the episodic fallback work with a small store? Fixed before running: margin 256, and stores of 5%, 10%, 25% and 100% of replay per label. Each budget compares "boundary" (the episodes with the smallest keyframe margin, i.e. the close calls) against a seeded random subset. Exam, 3 seeds.
+
+| all classes, % | keyframes only | 5% boundary / random | 10% | 25% | 100% |
+|---|---|---|---|---|---|
+| fonts, pictures | 83.5 | 83.2 / 84.1 | 85.1 / 84.7 | 86.3 / 85.4 | 87.4 |
+| fonts, sounds | 96.2 | 95.7 / 95.9 | 96.0 / 96.1 | 96.2 / 96.1 | 96.3 |
+| EMNIST | 81.3 | 76.6 / 79.5 | 77.9 / 80.6 | 80.3 / 81.7 | 83.2 |
+| real speech, raw | 70.5 | 55.8 / 65.5 | 61.3 / 70.3 | 70.6 / 75.7 | 82.6 |
+
+- Boundary selection is worse than random on EMNIST and speech at every budget, and mixed on fonts. Close calls are mostly outliers and ambiguous examples. They cover the space badly.
+- Small stores can be worse than having no episodes. Routing a close call to a tiny store beats trusting the keyframe only when the store covers that region. On EMNIST and speech, 5-10% stores fall below keyframes alone.
+- So the episodic gain needs most of the replay: accuracy grows roughly with store size. The keyframe memory's compactness and the episodic fallback's accuracy trade off. No pruning rule tried here gets both.
+- Possible next step, not built: a coverage-based store (e.g. condensed nearest neighbour, or k-center on sparse codes) instead of margin-based selection.
+
 ## Benchmarks on real data (done): EMNIST handwriting and Speech Commands voices
 
 The protocol is unchanged: letters then digits, settings fixed from earlier stages (nothing re-tuned), 3 seeds, official test splits as exams. EMNIST: 500 training and 400 test images per class, image only (`emnist` mode). Speech: espeak letters, then Speech Commands v2 digits (real voices, official speaker-disjoint test, about 400 per digit), audio only (`speech` mode). The episodic fallback (stage 11) is reported over all classes, at a margin of 256 bits.
