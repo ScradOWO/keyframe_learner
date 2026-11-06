@@ -252,6 +252,7 @@ impl Model {
     /// A pruned episodic store: `frac` of the replay buffer, per label.
     /// Boundary: the episodes with the smallest keyframe margin (the close calls). Random: a seeded subset.
     /// Coverage: greedy k-center (farthest-point) on sparse-code overlap, so kept episodes span the label's inputs.
+    /// Errors: episodes the keyframes get wrong, then random fill.
     pub fn episode_subset(&self, frac: f32, how: Pick, seed: u64) -> Vec<usize> {
         let mut by: std::collections::BTreeMap<usize, Vec<(f32, usize)>> = std::collections::BTreeMap::new();
         let mut r = Rng::new(seed);
@@ -259,6 +260,8 @@ impl Model {
             let key = match how {
                 Pick::Boundary => self.margin_of(h),
                 Pick::Random | Pick::Coverage => r.uniform(),
+                // Errors first (key < 1), then the rest in random order (key in [1, 2)).
+                Pick::Errors => r.uniform() + if self.nearest(h).map(|(j, _)| self.frames[j].label) == Some(*l) { 1.0 } else { 0.0 },
             };
             by.entry(*l).or_default().push((key, t));
         }
@@ -512,6 +515,8 @@ pub enum Pick {
     Boundary,
     Random,
     Coverage,
+    /// Episodes the keyframes misrecognize first (condensed-NN style), then random.
+    Errors,
 }
 
 /// Number of shared active units between two sorted sparse codes.

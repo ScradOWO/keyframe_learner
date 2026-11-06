@@ -290,6 +290,7 @@ pub(crate) struct Mind {
     pub cont: Contingency,
     pub km: Kinds,
     pub cx: Ctx,
+    pub look: crate::percept::Look, // arm 5 (L5c + perception v2): this episode's learned self appearance
 }
 
 pub(crate) struct Goal {
@@ -365,6 +366,7 @@ pub(crate) fn replay<W: Arena>(ws: u64, acts: &[usize]) -> W {
 
 /// One arm on one goal. Perception and learning are the same in every arm (L1 trace, L2b tracker, L3c kinds,
 /// L4 counts); only the action choice differs. Arm 4 is L5c (src/l5c.rs): L5 plus still blobs as unknown-kind objects.
+/// Arm 5 is L5c with perception v2 (src/percept.rs): "me" from trace + learned self look, still objects by color segments.
 pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal, r: &mut Rng) -> Out {
     let mut o = Out { goals: 1, ..Default::default() };
     let mut ex = Exec { sub: W::SUB, ..Default::default() };
@@ -375,7 +377,7 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
     let (mut track, mut kind, mut last_flags) = (g.track, g.kind, [false; 4]);
     let (mut unk, mut still) = (crate::l5c::Unknown::new(&mind.cx), false); // L5c only
     for step in 0..if W::SUB { SUB_GOAL_STEPS } else { GOAL_STEPS } {
-        let me = argmax(&mind.trace);
+        let me = if arm == 5 { mind.look.me(&mind.trace, &mind.prev) } else { argmax(&mind.trace) };
         let t0 = w.truth();
         let own0 = patch_owners(&t0);
         let own = own_patches(me, &mind.tr);
@@ -390,7 +392,7 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
                 mind.tr.labels[q].filter(|&t| !own[q] && mind.tr.tracks[t].frames <= 1 && (mind.tr.tracks[t].v.0.signum(), mind.tr.tracks[t].v.1.signum()) == d)
             };
             track = mind.tr.labels[obj].filter(|_| step == 0 && !own[obj]).or_else(|| [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().find_map(born));
-            if arm == 4 && track.is_none() {
+            if arm >= 4 && track.is_none() {
                 // L5c: a track just born on the patch where I believe I pushed the still object
                 track = mind.tr.labels[obj].filter(|&t| !own[obj] && mind.tr.tracks[t].frames <= 1);
             }
@@ -401,8 +403,9 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
         if let Some(t) = track {
             obj = observe(&mind.tr, t, obj, pred);
         }
-        if arm == 4 {
-            still |= step == 0 && track.is_none() && crate::l5c::still_object(obj, &own, &mind.tr, &mind.prev);
+        if arm >= 4 {
+            let seg = if arm == 5 { crate::percept::still_object } else { crate::l5c::still_object };
+            still |= step == 0 && track.is_none() && seg(obj, &own, &mind.tr, &mind.prev);
             unk.patient = ex.will_wait(me, obj);
             if let Some(p) = unk.resolve(obj, track.is_some(), &crate::l3::salient(&mind.prev)) {
                 obj = p; // it moved, untracked so far: it is where the push put it
@@ -412,14 +415,14 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
         let a = match arm {
             0 => r.below(ACTIONS),
             1 => greedy(me, obj, g.goal),
-            2 | 4 => {
+            2 | 4 | 5 => {
                 let known = kind.and_then(|k| mind.cx.pk.get(k).copied());
                 // L5c: no kind with free-push evidence yet -> unknown kind, optimistic push model (src/l5c.rs)
                 // subpixel: kinds are unreliable there (L2b ARI ~0.5), so the object's own pushes decide, from the pooled prior
-                let unknown = arm == 4 && (track.is_some() || still) && (W::SUB || known.is_none_or(|k| k[0].0 == 0));
+                let unknown = arm >= 4 && (track.is_some() || still) && (W::SUB || known.is_none_or(|k| k[0].0 == 0));
                 let m = if unknown { Model { p: unk.p(), ..Model::learned(&mind.cont, [(0, 0); 2]) } } else { Model::learned(&mind.cont, known.unwrap_or([(0, 0); 2])) };
                 // subpixel L5c: my body straddles up to 4 patches, so patches next to "me" are not obstacles (failed moves still mark them)
-                let mine = |p: usize| arm == 4 && W::SUB && (p % NP).abs_diff(me % NP) <= 1 && (p / NP).abs_diff(me / NP) <= 1;
+                let mine = |p: usize| arm >= 4 && W::SUB && (p % NP).abs_diff(me % NP) <= 1 && (p / NP).abs_diff(me / NP) <= 1;
                 let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && !mine(p) && track.is_none_or(|t| mind.tr.labels[p] != Some(t))).collect();
                 let s0 = ex.surprises;
                 let a = ex.act(me, obj, g.goal, &occ, &m);
@@ -455,6 +458,9 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
         let pmi: Vec<f32> = vis.sym.iter().map(|&f| mind.cont.pmi(a, f)).collect();
         let new_trace = carry(&mind.trace, &vis.d, &pmi);
         mind.cont.learn(a, &vis.sym);
+        if arm == 5 {
+            mind.look.update(&new_trace, &next);
+        }
         let before: Vec<(usize, usize)> = of.iter().map(|&(i, _)| (mind.tr.tracks[i].contact, mind.tr.tracks[i].contact_moved)).collect();
         let t1 = w.truth();
         mind.tr.step(&vis, &new_trace, me, &next, &patch_owners(&t1), &l2::homes(&t1));
@@ -467,7 +473,7 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
         }
         if a != crate::pixel::NOOP {
             o.frames += 1;
-            let (h, s) = (Truth::home(t1.body), argmax(&new_trace));
+            let (h, s) = (Truth::home(t1.body), if arm == 5 { mind.look.me(&new_trace, &next) } else { argmax(&new_trace) });
             o.hits += ((s % NP).abs_diff(h.0) <= 1 && (s / NP).abs_diff(h.1) <= 1) as usize;
         }
         (mind.trace, mind.prev) = (new_trace, next);
@@ -549,7 +555,7 @@ fn seed_run(seed: u64) -> SeedOut {
         out.is_block += (id >= 1 && (id as usize) <= w.blocks.len()) as usize;
         // ---- the arms, from the same world and learner state ----
         tr.aim = None;
-        let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone() };
+        let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone(), look: Default::default() };
         for (arm, acc) in out.arms.iter_mut().enumerate() {
             let mut w2: World = replay(ws, &acts);
             assert_eq!(w2.truth(), w.truth(), "replay rebuilds the world");

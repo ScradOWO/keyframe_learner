@@ -211,12 +211,18 @@ pub(crate) fn seed_run<const N: usize, W: Arena>(seed: u64, order: &[usize]) -> 
     for ep in 0..WORLDS {
         let ws = 3_000_000 + seed * 1000 + ep;
         let mut w = W::make(ws);
+        let cont0 = order.contains(&5).then(|| cont.clone()); // arm 5 relearns this episode's self look by replay
         let (mut tr, trace, prev, acts) = l3c::episode_in(&mut w, 2, &mut cont, &mut r, &mut km, &mut m, Some(&mut cx));
         let Some((bi, c)) = w.fair_goal(&mut gr, ws, &acts) else { continue };
         let g = goal_of(bi, c, &w);
         tr.aim = None;
         assert_eq!(l5::replay::<W>(ws, &acts).truth(), w.truth(), "replay rebuilds the world");
-        let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone() };
+        let look = cont0.map(|c0| {
+            let (look, tr2) = crate::percept::look_from_replay::<W>(ws, &acts, c0);
+            assert_eq!(tr2, trace, "replay reproduces the learner's trace");
+            look
+        });
+        let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone(), look: look.unwrap_or_default() };
         res.push(run_arms::<N, W>(ws, &acts, &base, &g, order, seed * 7_777 + ep * 31 + 5));
     }
     (res, WORLDS as usize)
@@ -303,7 +309,7 @@ mod tests {
                     prev = w.frame();
                 }
                 let goal = fair_goal(&w, &mut gr)?;
-                let base = Mind { prev, trace: vec![0.0; NP * NP], tr: Tracker::new(), cont: cont.clone(), km: Kinds::default(), cx: Ctx { contextual: true, ..Default::default() } };
+                let base = Mind { prev, trace: vec![0.0; NP * NP], tr: Tracker::new(), cont: cont.clone(), km: Kinds::default(), cx: Ctx { contextual: true, ..Default::default() }, look: Default::default() };
                 let out = run_arms::<4, World>(ws, &acts, &base, &goal_of(goal.0, goal.1, &w), order, ep);
                 cont.learn(acts[0], &vec![l1::STILL; NP * NP]); // the learner moves on between goals, arm-independently
                 Some((goal, out))

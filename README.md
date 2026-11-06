@@ -248,6 +248,8 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 - Coverage-based store, tested after the above with budgets fixed: greedy k-center (farthest-point) on sparse-code overlap, per label. It is worse still. EMNIST 5/10/25%: coverage 72.8 / 75.4 / 79.2 vs random 79.5 / 80.6 / 81.7. Speech: 52.8 / 57.6 / 68.1 vs 65.5 / 70.2 / 75.7. On fonts all three are within about 1 point.
 - Farthest-point selection picks outliers, the same failure as margin selection. A plain random sample, which matches the data distribution, is the best store of the three. Selecting episodes by geometry or margin hurts. A density-aware rule would be needed (e.g. k-medoids, or keeping episodes the keyframes get wrong).
 
+- Error-driven store (condensed-NN style: episodes the keyframes misrecognize first, then random fill), budgets fixed. Also worse than random: EMNIST 5/10/25% gives 72.7 / 74.1 / 77.3 vs 79.5 / 80.6 / 81.7, and speech 52.4 / 56.4 / 67.3 vs 65.5 / 70.3 / 75.7. On fonts it is within about 2 points either way.
+- Three targeted rules (boundary, coverage, errors) all lose to a random sample, and for the same reason: targeted episodes are atypical. A fallback store has to look like the data.
 ## Benchmarks on real data (done): EMNIST handwriting and Speech Commands voices
 
 The protocol is unchanged: letters then digits, settings fixed from earlier stages (nothing re-tuned), 3 seeds, official test splits as exams. EMNIST: 500 training and 400 test images per class, image only (`emnist` mode). Speech: espeak letters, then Speech Commands v2 digits (real voices, official speaker-disjoint test, about 400 per digit), audio only (`speech` mode). The episodic fallback (stage 11) is reported over all classes, at a margin of 256 bits.
@@ -536,6 +538,23 @@ Learned P(move) when free / occupied, on new seeds:
 - This beats a weak baseline. Greedy itself drops from 55% (cells) to 12-13%, and both learners are far from the oracle.
 - Failures are dominated by perception. Self-estimate errors are about 53% (an overstatement: the flag is coarse here). Objects not segmented are about 28%: a block merges into a blob larger than 6 patches.
 - The honest summary of the agent track: the mechanisms (self from contingency, kinds from behavior, contextual physics, optimistic planning with still objects) survive realistic motion, but perception is the bottleneck. The next real step is better vision, not better planning.
+
+## Agent perception v2 (done): find yourself, then remember what you look like (`agent/src/percept.rs`)
+
+- Self: once the L1 trace is confident (margin ≥ 1 bit), the learner learns its own look for that episode, as a 6³ color histogram, from confident frames only. "Me" = best patch by trace + 0.5 × appearance log-likelihood.
+- Still objects: color components (2x2-pixel cells of similar color) inside salient regions, replacing the ≤6-patch blob cap.
+- Settings were fixed on dev 1-3 (a small sweep of 3 color thresholds x 3 appearance weights). Verdict on never-seen seeds, run once.
+
+| check (subpixel world) | before | perception v2 | win rule | result |
+|---|---|---|---|---|
+| A: self found within 1 patch, seeds 46-48 | 76.2% | **94.2%** | ≥ +5 points | WIN (+17.9) |
+| B: still-block recall / own segment / purity, seeds 46-48 | 68.5 / 40.5 / 87.8% | **85.6 / 82.2 / 98.7%** | (reported) | |
+| C: L5c goal success, seeds 49-51 | 18.7% | **25.0%** | beat L5c on both sets, McNemar p < 0.05 | WIN |
+| C: L5c goal success, seeds 52-54 | 19.4% | **27.2%** | | (pooled b = 172, c = 91, p < 1e-4) |
+
+- "Find yourself by what you control, then remember what you look like" removes most self-localization errors. Inside the planning arms, self-localization rises from about 73% to 98%.
+- Goal success rises 6-8 points, against greedy's 12-13.5%, but it is still far from the oracle (100%). Remaining failures shift to the object and occupancy estimate ("no plan"), distractor interference and failed predictions.
+- B's "own segment" (a block holds ≥75% of a segment's object pixels) and its purity measure are the builder's own definitions.
 
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 

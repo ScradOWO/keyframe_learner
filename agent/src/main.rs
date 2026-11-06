@@ -12,6 +12,7 @@
 //! `l4 [dev|new]` runs L4, the contextual push-outcome model (src/l4.rs; dev = seeds 1-3, new = 16-21).
 //! `l5 [dev|new]` runs L5, self-set goals with planning on the learned model (src/l5.rs; dev = 1-3, new = 22-27).
 //! `l5fair [dev|new]` re-tests L5 on arm-independent ground-truth goals, paired vs greedy (src/l5fair.rs; dev = 1-3, new = 28-33).
+//! `percept [dev|new]` measures perception v2 (src/percept.rs; dev = 1-3, new = 46-48); `l5c subpixel v2 [new]` runs L5c vs L5c + v2 (new = 49-54).
 //! `l5c [dev|new]` adds L5c, still blobs as unknown-kind objects with an optimistic push model (src/l5c.rs; dev = 1-3, new = 34-39).
 
 mod env;
@@ -25,6 +26,7 @@ mod l5;
 mod l5fair;
 mod l5c;
 mod diag3;
+mod percept;
 mod pixel;
 
 use env::{Env, OBS, W};
@@ -188,7 +190,10 @@ fn main() {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
     }
     if arg("l5c") {
-        return l5c::main(arg("new"), arg("subpixel"));
+        return l5c::main(arg("new"), arg("subpixel"), arg("v2"));
+    }
+    if arg("percept") {
+        return percept::main(arg("new"));
     }
     if arg("l5fair") {
         return l5fair::main(arg("new"));

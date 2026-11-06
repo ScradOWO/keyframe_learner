@@ -163,7 +163,10 @@ fn table(seeds: &[u64], rs: &[(Vec<[Out; 5]>, usize)]) -> ([usize; 5], usize, us
 
 /// `new`: the verdict sets 34-36 and 37-39 (`sub`: 40-42 and 43-45), run once. Otherwise the dev set 1-3.
 /// `sub`: the subpixel world (`SubWorld`, L1b vote vision); goals in `l5fair::fair_goal_sub`, 120 steps.
-pub fn main(new: bool, sub: bool) {
+pub fn main(new: bool, sub: bool, v2: bool) {
+    if sub && v2 {
+        return main_v2(new);
+    }
     let start = std::time::Instant::now();
     let sets: Vec<Vec<u64>> = match (new, sub) {
         (true, false) => vec![vec![34, 35, 36], vec![37, 38, 39]],
@@ -191,6 +194,46 @@ pub fn main(new: bool, sub: bool) {
         let rows: Vec<_> = all.iter().flatten().flat_map(|r| r.0.iter()).collect();
         let (b2, c2) = (rows.iter().filter(|o| o[4].success == 1 && o[2].success == 0).count(), rows.iter().filter(|o| o[4].success == 0 && o[2].success == 1).count());
         println!("pooled L5c vs L5: b (L5c only) = {b2}, c (L5 only) = {c2}, p = {:.4}", mcnemar(b2, c2));
+    }
+    println!("total time {:.1}s", start.elapsed().as_secs_f32());
+}
+
+/// `l5c subpixel v2 [new]`: L5c (arm 4) vs L5c + perception v2 (arm 5, src/percept.rs), same goals, one learner
+/// snapshot per arm, greedy for context. Dev = 1-3 (all v2 settings fixed there); verdict sets 49-51 and 52-54, run
+/// once. Win (fixed before the verdict): L5c+v2 beats L5c on both sets, AND pooled McNemar (v2-only successes >
+/// L5c-only) has p < 0.05.
+fn main_v2(new: bool) {
+    let start = std::time::Instant::now();
+    let sets: Vec<Vec<u64>> = if new { vec![vec![49, 50, 51], vec![52, 53, 54]] } else { vec![vec![1, 2, 3]] };
+    println!("L5c vs L5c + perception v2, subpixel, l5fair protocol ({} steps).", crate::l5::SUB_GOAL_STEPS);
+    let names = [(1, "greedy (no model)"), (4, "L5c"), (5, "L5c + perception v2")];
+    let mut t = Vec::new();
+    for s in &sets {
+        let rs: Vec<(Vec<[Out; 6]>, usize)> = std::thread::scope(|sc| s.iter().map(|&x| sc.spawn(move || seed_run::<6, crate::pixel::SubWorld>(x, &[1, 4, 5]))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+        let all: Vec<&[Out; 6]> = rs.iter().flat_map(|r| r.0.iter()).collect();
+        let n = all.len();
+        println!("\nseeds {s:?}: {n} goals\n| arm | success (pooled) | per seed, mean [min,max] | self-loc |\n|---|---|---|---|");
+        for &(i, name) in &names {
+            let (sc, h, f) = all.iter().fold((0, 0, 0), |a, o| (a.0 + o[i].success, a.1 + o[i].hits, a.2 + o[i].frames));
+            let per = stats(&rs.iter().map(|r| pct(r.0.iter().map(|o| o[i].success).sum(), r.0.len())).collect::<Vec<_>>());
+            println!("| {name} | {sc}/{n} = {:.1}% | {per} | {:.1}% |", pct(sc, n), pct(h, f));
+        }
+        let b = all.iter().filter(|o| o[5].success == 1 && o[4].success == 0).count();
+        let c = all.iter().filter(|o| o[5].success == 0 && o[4].success == 1).count();
+        println!("McNemar v2 vs L5c: b (v2 only) = {b}, c (L5c only) = {c}, p = {:.4}", mcnemar(b, c));
+        println!("| failure cause (first thing that went wrong) | L5c | L5c + v2 |\n|---|---|---|");
+        for (k, name) in CAUSES.iter().enumerate() {
+            let f = |i: usize| all.iter().filter(|o| o[i].success == 0 && cause(&o[i]) == k).count();
+            println!("| {name} | {} | {} |", f(4), f(5));
+        }
+        let sv = |i: usize| all.iter().map(|o| o[i].success).sum::<usize>();
+        t.push((sv(4), sv(5), n, b, c));
+    }
+    if new {
+        let both = t.iter().all(|&(a, v, _, _, _)| v > a);
+        let (b, c) = t.iter().fold((0, 0), |a, x| (a.0 + x.3, a.1 + x.4));
+        let p = mcnemar(b, c);
+        println!("\nverdict: per set L5c+v2 vs L5c: {}; pooled McNemar b = {b}, c = {c}, p = {p:.4}; L5c+v2 WINS: {}", t.iter().map(|x| format!("{:.1}% vs {:.1}%", pct(x.1, x.2), pct(x.0, x.2))).collect::<Vec<_>>().join(", "), both && b > c && p < 0.05);
     }
     println!("total time {:.1}s", start.elapsed().as_secs_f32());
 }
