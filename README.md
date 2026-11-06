@@ -6,6 +6,7 @@ A self-growing learner whose memory works like a video codec. Concepts are store
 
 - Fonts come from the system fonts plus 299 open-licensed Fontsource families: sans, serif, display, handwriting and mono. Fetch them with `python3 -I scripts/fetch_fonts.py`, which writes to `fonts/` (58 MB). That gives 244 font groups: 122 train, 61 val, 61 exam. Stages 1-7 used only the 12 system groups, so their numbers are not comparable with stage 8 onward.
 - Audio is espeak-ng: 8 accents x 38 speakers, with whole speakers held out.
+- Reproducibility fix (found overnight): espeak-ng's breathy voices (f2, f3, f5, Alicia, ...) got a different noise seed from run to run under parallel load. About 9% of clips (728 of 7,904 letters) changed between runs; run one at a time, they did not. Synthesis is now cached once per (voice, text) in `datasets/espeak/` (254 MB, not in git), and every run reads identical audio. Audio results from before this fix carry this small extra run-to-run noise. It is included in their seed spread, but they are not bit-reproducible.
 - Benchmark downloads go in `datasets/`, which is not in git. Sources:
   - EMNIST: `https://biometrics.nist.gov/cs_links/EMNIST/gzip.zip` (562 MB) into `datasets/emnist/`.
   - Speech Commands v2: `http://download.tensorflow.org/data/speech_commands_v0.02.tar.gz` (2.4 GB) into `datasets/speech_commands/`.
@@ -590,7 +591,7 @@ Learned P(move) when free / occupied, on new seeds:
 - WIN: +18.7 and +17.4 points, pooled McNemar b = 114, c = 7, p < 1e-4. "Me" goals are unchanged at 95-96%.
 - It tries about 2.1 candidates per box goal. Ending on a ghost drops from 90-98 per set to 14-15.
 - Remaining failures mostly end on a rock after the real block was rejected: the block cannot reach that target (for example, against a wall), or the self-estimate was wrong.
-- Not explained: L6's word-recognition count varies slightly between runs (860-863 of 864) even without changes. Goal results never varied.
+- L6's word-recognition count used to vary slightly between runs (860-863 of 864). The cause was nondeterministic espeak breathy voices, fixed by the synthesis cache (see Data). L6 output is now identical across runs.
 
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 

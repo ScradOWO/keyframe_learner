@@ -18,10 +18,28 @@ const SPEAKERS: [&str; 38] = [
     "max", "Michael", "paul", "quincy", "rob", "robert", "steph",
 ];
 
-/// Mono samples in [-1,1] from espeak-ng's 22050 Hz 16-bit WAV on stdout.
-fn synth(voice: &str, text: &str) -> Option<Vec<f32>> {
-    let out = Command::new("espeak-ng").args(["-v", voice, "--stdout", text]).output().ok()?;
-    let b = out.stdout;
+/// Mono samples in [-1,1] from espeak-ng's 22050 Hz 16-bit WAV.
+/// espeak-ng's breathy voices (f2, f3, f5, Alicia, ...) add noise whose seed differs between runs under load,
+/// so ~9% of clips changed from run to run. Each clip is therefore synthesized once and cached on disk under
+/// datasets/espeak/ (not in git); every later run reads identical audio.
+pub fn synth(voice: &str, text: &str) -> Option<Vec<f32>> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("datasets/espeak");
+    let safe = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '+' { c } else { '_' }).collect::<String>();
+    let path = dir.join(format!("{}__{}.wav", safe(voice), safe(text)));
+    let b = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => {
+            let out = Command::new("espeak-ng").args(["-v", voice, "--stdout", text]).output().ok()?;
+            if out.stdout.len() > 44 && std::fs::create_dir_all(&dir).is_ok() {
+                // Write to a unique temp name, then rename: atomic, so concurrent runs never read a partial file.
+                let tmp = dir.join(format!(".{}.{}.tmp", path.file_name()?.to_string_lossy(), std::process::id()));
+                if std::fs::write(&tmp, &out.stdout).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+            out.stdout
+        }
+    };
     let at = b.windows(4).position(|w| w == b"data")? + 8;
     Some(b[at..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect())
 }
@@ -229,6 +247,58 @@ pub fn load_speech_commands(grade: &Grade, seed: u64) -> Vec<Sample> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore]
+    fn espeak_synth_bytes_repeat() {
+        let mut diff = Vec::new();
+        for acc in ACCENTS {
+            for spk in ["f2", "f3", "m1"] {
+                let v = format!("{acc}+{spk}");
+                let (x, y) = (synth(&v, "A").unwrap(), synth(&v, "A").unwrap());
+                if x != y {
+                    diff.push(format!("{v}: len {} vs {}", x.len(), y.len()));
+                }
+            }
+        }
+        println!("synth differs for: {diff:?}");
+        // Same voices, synthesized concurrently (as load() does).
+        let voices: Vec<String> = ACCENTS.iter().flat_map(|a| ["f2", "f3", "f5", "m1"].map(|s| format!("{a}+{s}"))).collect();
+        let seq: Vec<Vec<f32>> = voices.iter().map(|v| synth(v, "A").unwrap()).collect();
+        let par: Vec<Vec<f32>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = voices.iter().map(|v| sc.spawn(move || synth(v, "A").unwrap())).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let bad: Vec<String> = voices.iter().zip(seq.iter().zip(&par)).filter(|(_, (a, b))| a != b).map(|(v, (a, b))| format!("{v}: {} vs {}", a.len(), b.len())).collect();
+        println!("parallel vs sequential differs for {} of {}: {bad:?}", bad.len(), voices.len());
+    }
+
+    /// Synthesis must be reproducible: two loads give the same clips. cargo test --release -- --ignored espeak --nocapture
+    #[test]
+    #[ignore]
+    fn espeak_loads_are_reproducible() {
+        let g = &crate::data::grades()[0];
+        let (a, b) = (load(g), load(g));
+        let expected = g.chars.len() * ACCENTS.len() * SPEAKERS.len();
+        println!("clips: {} and {} of {expected}", a.len(), b.len());
+        assert_eq!(a.len(), b.len());
+        let bad: Vec<String> = a
+            .iter()
+            .zip(&b)
+            .filter(|(x, y)| x.px != y.px || x.label != y.label || x.group != y.group)
+            .map(|(x, y)| format!("{}:{}/{}:{} maxdiff {:.4}", x.group, x.label, y.group, y.label, x.px.iter().zip(&y.px).map(|(p, q)| (p - q).abs()).fold(0.0, f32::max)))
+            .collect();
+        println!("differing clips: {} (first: {:?})", bad.len(), &bad[..bad.len().min(6)]);
+        // Locate the first differing index, rebuild its job, and recompute sequentially.
+        let jobs: Vec<(usize, &str, &str)> = g.chars.iter().enumerate().flat_map(|(i, _)| ACCENTS.iter().flat_map(move |a| SPEAKERS.iter().map(move |s| (i, *a, *s)))).collect();
+        if let Some(t) = (0..a.len()).find(|&t| a[t].px != b[t].px) {
+            let (i, acc, spk) = jobs[t];
+            let bank = mel_bank();
+            let f1 = features(&synth(&format!("{acc}+{spk}"), &g.chars[i].to_string()).unwrap(), &bank).unwrap();
+            println!("first diff at {t}: job ({i},{acc},{spk}); load groups {} / {}; sequential equals a: {}, equals b: {}", a[t].group, b[t].group, f1 == a[t].px, f1 == b[t].px);
+        }
+        assert!(bad.is_empty(), "same clips, same features");
+    }
 
     /// Needs datasets/speech_commands: cargo test --release -- --ignored speech_commands --nocapture
     #[test]

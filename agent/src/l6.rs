@@ -207,11 +207,9 @@ pub fn voices() -> (Vec<String>, Vec<String>) {
     (tr.into_iter().map(|x| x.1).collect(), te.into_iter().map(|x| x.1).collect())
 }
 
+/// Shared, disk-cached espeak synthesis (see keyframe::audio::synth: breathy voices are not reproducible).
 fn synth(voice: &str, text: &str) -> Option<Vec<f32>> {
-    let out = std::process::Command::new("espeak-ng").args(["-v", voice, "--stdout", text]).output().ok()?;
-    let b = out.stdout;
-    let at = b.windows(4).position(|w| w == b"data")? + 8;
-    Some(b[at..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect())
+    keyframe::audio::synth(voice, text)
 }
 
 fn mel_bank() -> Vec<Vec<(usize, f32)>> {
