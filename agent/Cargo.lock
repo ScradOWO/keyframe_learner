@@ -23,6 +23,7 @@ name = "agent"
 version = "0.1.0"
 dependencies = [
  "keyframe",
+ "serde_json",
 ]
 
 [[package]]

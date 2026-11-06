@@ -14,6 +14,7 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
 | Memory pruning | none of boundary / coverage / error stores beats a random sample | episodic gains need most of replay |
 | Pixel-world learner | finds itself (92-94%; 94% subpixel with perception v2), kinds by behavior, "moves unless blocked" physics, fair-test planning wins (L5c 62-71% vs greedy 55%), spoken words grounded (all 4 bound), box instructions 32-37% | 2D toy world; perception and object choice remain the bottleneck; curiosity policies never beat random at discovering kinds |
 | ARC-AGI-1 | 12.0% evaluation (0.2% at the start) with an MDL-ranked object DSL; a learned prior halves search nodes | library learning found nothing worth compressing; far from frontier systems |
+| Claude teacher (Haiku, medium effort) | free English from Haiku grounded from text; after one Opus-revised lesson, "me" instructions 84-94% (from 42-46%), box at parity with scripted words | first lessons failed the pre-registered bar; text tokens, not speech |
 | Concepts across scripts and languages | never-shown pairings (७ → "seven") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
 | Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
 
@@ -626,6 +627,32 @@ Learned P(move) when free / occupied, on new seeds:
 - It tries about 2.1 candidates per box goal. Ending on a ghost drops from 90-98 per set to 14-15.
 - Remaining failures mostly end on a rock after the real block was rejected: the block cannot reach that target (for example, against a wall), or the self-estimate was wrong.
 - L6's word-recognition count used to vary slightly between runs (860-863 of 864). The cause was nondeterministic espeak breathy voices, fixed by the synthesis cache (see Data). L6 output is now identical across runs.
+
+## Agent L7 (done, fails as pre-registered) and L7b (done): a real teacher's language (`agent/src/l7.rs`, `agent/teacher/`)
+
+- The teacher is Claude Haiku at medium effort, run as a Claude Code subagent (no API key). It wrote free, child-directed English once, before any run: 60 lines per kind for "me", "box", "bug" and "rock", plus 40 instructions per goal type ("me": go to the mark; "box": push the box onto it). The instructions came from a separate call. Its wording is its own: "critter", "beetle", "stone", praise, questions.
+- The learner hears text tokens, not audio, so this tests grounding under natural language, not speech recognition (L6 covers speech). Life, moments of speech (P_SAY 0.1) and goals are L6's. Each token is bound to a category by L6's Laplace PMI. An instruction is parsed by its strongest known token (heard 5 or more times). All arms pick objects with L6b.
+- L7 rule fixed in advance: Haiku-language success at least scripted-word success minus 5 points on both sets (seeds 73-78), and McNemar vs random kind p < 0.05. Run once.
+
+| success, seeds 73-75 / 76-78 | all goals | box goals | me goals |
+|---|---|---|---|
+| Haiku language (v1 lessons) | 31.0% / 31.3% | 37.8% / 34.5% | 24.3% / 28.3% |
+| scripted word ("me", "box") | 67.5% / 66.8% | 37.8% / 34.5% | 97.0% / 97.1% |
+| random kind | 11.7% / 10.1% | 13.9% / 13.6% | 9.5% / 6.8% |
+
+- FAILS. Box instructions parse to the right kind 100% of the time and match scripted words exactly. "Me" instructions fail: Haiku's imperatives ("walk to the spot", "get yourself onto the mark") use words its narration never paired with the self, and function words like "the" and "on" carry spurious associations. A filter on token concentration, tried on dev, made it worse and was dropped.
+- L7b, the syllabus loop: Opus read the failure and revised the brief for the "me" lessons only (talk about the learner going, arriving, standing, itself). A new Haiku call wrote 60 new lines without seeing the instructions. Teachers v1 and v2 are paired: same moments, same goals. Rule fixed before the new lessons were read: "me"-goal success +20 points over v1 on both sets (seeds 79-84), McNemar p < 0.05. Run once; no dev iteration was needed.
+
+| success, seeds 79-81 / 82-84 | all goals | me goals | "me" parsed right |
+|---|---|---|---|
+| Haiku v1 lessons | 38.6% / 42.8% | 42.1% / 45.7% | 43.8% / 46.7% |
+| **Haiku v2 lessons** | **59.5% / 67.8%** | **83.8% / 93.7%** | 86.9% / 95.7% |
+| scripted word | 65.6% / 70.0% | 96.0% / 98.0% | |
+| random kind | 11.6% / 13.8% | 9.4% / 7.7% | |
+
+- WIN: +41.7 and +48.0 points on "me" goals (McNemar b = 131, c = 7 and b = 144, c = 0, p < 1e-4). Against the original L7 bar, v2 is 6.1 points short of scripted on the first set (just over the 5-point allowance) and 2.2 short on the second.
+- v1's "me" success varies a lot across seed sets (24-28% vs 42-46%), so single-set numbers here carry real noise. Box success is capped by L6b's picking (34-41%), not by language.
+- Caveat: the head teacher (Opus) knew what kind of instruction would follow, though not its words. That is what a teacher does, but it means the gain is teaching to the test domain, not open-ended language learning.
 
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 

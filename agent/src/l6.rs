@@ -250,7 +250,7 @@ pub(crate) fn clips(vs: &[String]) -> Clips {
 // ---------------- teacher and scoring (ground truth) ----------------
 
 /// The teacher's referent type for this step (0 body, 1 block, 2 distractor, 3 static), or None.
-fn referent(h: &Hook) -> Option<usize> {
+pub(crate) fn referent(h: &Hook) -> Option<usize> {
     let cell = |p: Pos| (p.0 / CELL, p.1 / CELL);
     let b = cell(h.t0.body);
     let objs: Vec<(Pos, usize)> = [(&h.t0.blocks, 1), (&h.t0.distractors, 2), (&h.t0.items, 3)].into_iter().flat_map(|(v, k)| v.iter().map(move |&p| (cell(p), k))).collect();
@@ -306,7 +306,7 @@ fn teach(seed: u64, events: &[(Option<usize>, Option<usize>)], train: &Clips, ep
 }
 
 /// A "me" goal from ground truth only: a cell 2-5 from the body, reachable over cells free of walls, items, blocks.
-fn me_goal(w: &World, gr: &mut Rng) -> Option<Pos> {
+pub(crate) fn me_goal(w: &World, gr: &mut Rng) -> Option<Pos> {
     let free = |p: Pos| p.0 > 0 && p.1 > 0 && p.0 < G - 1 && p.1 < G - 1 && !w.items.contains(&p) && !w.blocks.contains(&p);
     let mut seen = vec![false; G * G];
     seen[w.body.1 * G + w.body.0] = true;
