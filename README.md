@@ -14,7 +14,7 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
 | Memory pruning | none of boundary / coverage / error stores beats a random sample | episodic gains need most of replay |
 | Pixel-world learner | finds itself (92-94%; 94% subpixel with perception v2), kinds by behavior, "moves unless blocked" physics, fair-test planning wins (L5c 62-71% vs greedy 55%), spoken words grounded (all 4 bound), box instructions 32-37% | 2D toy world; perception and object choice remain the bottleneck; curiosity policies never beat random at discovering kinds |
 | ARC-AGI-1 | 12.0% evaluation (0.2% at the start) with an MDL-ranked object DSL; a learned prior halves search nodes | library learning found nothing worth compressing; far from frontier systems |
-| Concepts across scripts and languages | never-shown pairings (७ → \"seven\") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
+| Concepts across scripts and languages | never-shown pairings (७ → "seven") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
 | Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
 
 ## Data
