@@ -109,6 +109,8 @@ pub struct Track {
     pub(crate) v: (isize, isize),                // px displacement in the last supported frame (0 if it was still)
     pub(crate) off: (isize, isize),              // sub-patch remainder of carried motion
     pub(crate) tmpl: Vec<(usize, Vec<f32>)>,     // footprint pixels (brightness-normalized) at the last supported frame
+    /// L4 (src/l4.rs): directed contacts / moves on contact, by context [beyond free, beyond occupied]. Set by L4 only.
+    pub dctx: [(usize, usize); 2],
 }
 
 impl Track {
@@ -377,9 +379,29 @@ pub struct SeedResult {
     pub block_purity: f32, // block fraction of that cluster
     pub block_apart: f32,  // share of block tracks outside still clusters
     pub pushable: bool,    // >= MIN_BLOCKS block tracks, >= 70% of them in one cluster with <= 30% non-block members
+    pub pushable_new: bool, // L4's NEW rule (`rule_new`)
 }
 
 const MIN_BLOCKS: usize = 3;
+
+/// OLD discovery rule (L3, pre-registered): >= MIN_BLOCKS block tracks (truth 1), >= 70% of them in the one
+/// cluster holding most of them (ties: lower id), and that cluster holds <= 30% non-block tracks.
+pub fn rule_old(lab: &[usize], truth: &[usize], k: usize) -> bool {
+    let count = |j: usize, b: bool| (0..lab.len()).filter(|&i| lab[i] == j && (!b || truth[i] == 1)).count();
+    let blocks = truth.iter().filter(|&&t| t == 1).count();
+    let bj = (0..k).max_by_key(|&j| (count(j, true), std::cmp::Reverse(j))).unwrap();
+    let (nb, nj) = (count(bj, true), count(bj, false));
+    blocks >= MIN_BLOCKS && 10 * nb >= 7 * blocks && 10 * (nj - nb) <= 3 * nj
+}
+
+/// NEW discovery rule (L4, fixed before its verdict seeds): >= MIN_BLOCKS block tracks, and >= 70% of them lie
+/// in clusters whose block purity is >= 70%. A kind may span several clusters.
+pub fn rule_new(lab: &[usize], truth: &[usize], k: usize) -> bool {
+    let count = |j: usize, b: bool| (0..lab.len()).filter(|&i| lab[i] == j && (!b || truth[i] == 1)).count();
+    let blocks = truth.iter().filter(|&&t| t == 1).count();
+    let pure: usize = (0..k).map(|j| (count(j, true), count(j, false))).filter(|&(nb, nj)| nj > 0 && 10 * nb >= 7 * nj).map(|(nb, _)| nb).sum();
+    blocks >= MIN_BLOCKS && 10 * pure >= 7 * blocks
+}
 
 pub fn kind(id: i8) -> usize {
     Truth::kind(&crate::pixel::World::new(0).truth(), id)
@@ -423,11 +445,16 @@ fn run(seed: u64, m: Mode) -> SeedResult {
 
 /// Clusters the tracks of one seed by behavior and scores the result against ground truth.
 pub fn cluster(seed: u64, all: &[Track], cov: [(usize, usize); 4], pur: [(usize, usize); 5]) -> SeedResult {
+    cluster_by(seed, all, cov, pur, Track::feats)
+}
+
+/// `cluster` with a custom behavior feature vector per track (L4 swaps feature 3).
+pub fn cluster_by(seed: u64, all: &[Track], cov: [(usize, usize); 4], pur: [(usize, usize); 5], feat: impl Fn(&Track) -> Vec<f32>) -> SeedResult {
     let fragments = all.iter().filter(|t| t.frames < MIN_LIFE).count();
     let objs: Vec<&Track> = all.iter().filter(|t| t.frames >= MIN_LIFE).collect();
     let truth: Vec<usize> = objs.iter().map(|t| kind(t.majority().0)).collect();
     let mut kr = Rng::new(seed ^ 0xC1A5_7E25);
-    let feats: Vec<Vec<f32>> = objs.iter().map(|t| t.feats()).collect();
+    let feats: Vec<Vec<f32>> = objs.iter().map(|t| feat(t)).collect();
     let (lab, k) = kinds(&feats, &mut kr);
     let (lab_c, k_color) = kinds(&objs.iter().map(|t| t.color()).collect::<Vec<_>>(), &mut kr);
     let lab_r: Vec<usize> = objs.iter().map(|_| kr.below(k)).collect();
@@ -468,7 +495,8 @@ pub fn cluster(seed: u64, all: &[Track], cov: [(usize, usize); 4], pur: [(usize,
         block_share: frac((nb, blocks)),
         block_purity: frac((nb, nj)),
         block_apart: frac(((0..k).filter(|&j| !still(j)).map(|j| count(j, &|t| t == 1)).sum(), blocks)),
-        pushable: blocks >= MIN_BLOCKS && 10 * nb >= 7 * blocks && 10 * (nj - nb) <= 3 * nj,
+        pushable: rule_old(&lab, &truth, k),
+        pushable_new: rule_new(&lab, &truth, k),
     }
 }
 

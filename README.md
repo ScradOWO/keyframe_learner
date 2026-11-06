@@ -370,6 +370,35 @@ This is measurement only, on seeds 1-3 in the cell world. Ground truth is used f
 - Suspected but not measured: blocks stuck against walls keep failing to move, so their kind stays "uncertain" and the agent keeps coming back to them.
 - The lesson: "moves when touched" is too crude a concept. Whether a block moves depends on what is behind it. The next step is L4, a world model that predicts a push's outcome from context (what is behind the object). It should also have a discovery rule that does not demand one cluster per true type.
 
+## Agent L4 (done): it learns "it moves when I push it, unless something is behind it" (`agent/src/l4.rs`)
+
+- On each directed contact, the learner records the push direction, plus whether the patch beyond the object looks free or occupied, from its own occupancy estimate. The wall ring is a fixed prior.
+- Smoothed counts give P(move | push, free) and P(move | push, occupied). The kind feature becomes P(move | push, free).
+- Quality is measured in bits: held-out push outcomes (odd episodes, with counts from even episodes) coded with and without context.
+- Both discovery rules were fixed in code before the verdict run, along with the win rule: under NEW, at least as many verdict seeds as random, AND context saves bits on both new sets. Verdict on never-seen seeds 16-21, run once.
+
+| new seeds | policy | directed block contacts/1k | ARI | pushable OLD / NEW rule | bits per held-out push, no context → context | bits saved |
+|---|---|---|---|---|---|---|
+| 16-18 | random | 22.3 | 0.75 | 3/3 / 3/3 | 0.868 → 0.838 | 12 |
+| | L3c policy | 110.8 | 0.81 | 3/3 / 3/3 | 0.622 → 0.493 | 247 |
+| | L4 | 119.7 | 0.88 | 3/3 / 3/3 | 0.577 → 0.427 | 298 |
+| 19-21 | random | 24.6 | 0.67 | 3/3 / 3/3 | 0.755 → 0.663 | 40 |
+| | L3c policy | 144.5 | 0.81 | 3/3 / 3/3 | 0.562 → 0.401 | 381 |
+| | L4 | 129.5 | 0.79 | 3/3 / 3/3 | 0.697 → 0.465 | 488 |
+
+Learned P(move) when free / occupied, on new seeds:
+
+| | block | distractor | static item |
+|---|---|---|---|
+| 16-18 | 0.88 / 0.02 | 0.91 / 0.87 | 0.00 / 0.05 |
+| 19-21 | 0.78 / 0.01 | 0.92 / 0.91 | 0.00 / 0.00 |
+
+- The pre-registered win is met, but by a tie: 6/6 vs random's 6/6.
+- The real result is the knowledge itself. From pixels, the learner finds three kinds of physics without being told any of them: blocks move only when the space behind them is free, distractors move regardless, static items never move. Context saves 250-490 bits on held-out pushes for the purposeful policies.
+- This one context feature fixes kind discovery by itself. The same L3c policy goes from 0/6 pushable (L3c) to 6/6.
+- Contextual curiosity adds nothing measurable over L3c, and the agent still makes over 1,300 blocked pushes per set. Suspected, not verified: once every kind is known, the nearest thing still gets targeted.
+- Purposeful pushing pays off in knowledge rather than discovery. Its 5x more contacts give 6-12x more bits of learned physics than random.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).

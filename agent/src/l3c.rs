@@ -161,19 +161,21 @@ fn cell(p: Pos) -> Pos {
 }
 
 #[derive(Default)]
-struct M {
-    sc: Score,
-    dir: [usize; 3], // ground truth: steps whose action walks into a block / distractor / item
-    pursue: usize,
-    sw: usize,
-    streaks: Vec<usize>,
-    near: usize,
-    lowmargin: usize,
-    tgt: [usize; 5], // ground truth: pursuit steps by true type of the target [body block dist static bg]
+pub(crate) struct M {
+    pub sc: Score,
+    pub dir: [usize; 3], // ground truth: steps whose action walks into a block / distractor / item
+    pub pursue: usize,
+    pub sw: usize,
+    pub streaks: Vec<usize>,
+    pub near: usize,
+    pub lowmargin: usize,
+    pub tgt: [usize; 5], // ground truth: pursuit steps by true type of the target [body block dist static bg]
 }
 
 /// One episode for policy `pol` (index into POL). Learner calls mirror `l3::episode`; ground truth only scores.
-fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M) -> Tracker {
+/// `cx`: L4 (src/l4.rs) records contextual contact outcomes, and if `cx.contextual` (with pol 2) scores targets by
+/// its contextual kind model. None (every pre-L4 mode) leaves the episode unchanged.
+pub(crate) fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, mut cx: Option<&mut crate::l4::Ctx>) -> Tracker {
     let (mut prev, mut trace, mut tr) = (w.frame(), vec![0f32; NP * NP], Tracker::new());
     let (mut cur, mut bumped, mut last) = (None::<Target>, vec![false; NP * NP], None::<(usize, usize)>);
     let (mut last_tgt, mut slen) = (None::<(i8, usize)>, 0usize);
@@ -182,6 +184,7 @@ fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &m
         let t0 = w.truth();
         let own0 = patch_owners(&t0);
         let bl = if pol > 0 { blobs(&prev) } else { Vec::new() };
+        let pre = cx.as_ref().map(|_| crate::l4::Pre::new(me, &prev, &tr));
         let (mut of, mut still) = (Vec::new(), Vec::new());
         let (a, tq) = match pol {
             0 => (r.below(ACTIONS), None),
@@ -201,7 +204,10 @@ fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &m
                     bumped[q] = true; // my move did not move "me": something is there
                 }
                 let own = own_patches(me, &tr);
-                let (cs, o) = candidates(me, &tr, &bl, &own, km, fix1);
+                let (mut cs, o) = candidates(me, &tr, &bl, &own, km, fix1);
+                if let (Some(c), Some(p)) = (cx.as_deref().filter(|c| c.contextual), pre.as_ref()) {
+                    c.rescore(me, &mut cs, &o, p);
+                }
                 of = o;
                 still = cs.iter().filter(|c| c.track.is_none()).map(|c| c.foot.clone()).collect();
                 if update_target(&mut cur, me, &cs, &tr, fix1) {
@@ -238,6 +244,9 @@ fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &m
         tr.step(&vis, &new_trace, me, &next, &patch_owners(&t1), &l2::homes(&t1));
         if pol > 0 {
             km.learn(&of, &before, &tr.tracks);
+        }
+        if let (Some(c), Some(p)) = (cx.as_deref_mut(), pre.as_ref()) {
+            c.post(p, me, a, &vis, &mut tr, &of, &still, &own0, &t0);
         }
         // ---- scoring (ground truth) ----
         let sc = &mut m.sc;
@@ -287,6 +296,9 @@ fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &m
         2 | 3 => km.consolidate(&tr.tracks.iter().filter(|t| t.frames >= MIN_OBS).cloned().collect::<Vec<Track>>()),
         _ => {}
     }
+    if let Some(c) = cx {
+        c.end(&tr.tracks);
+    }
     tr
 }
 
@@ -303,7 +315,7 @@ fn arm(seed: u64, pol: usize, mut cont: Contingency) -> R {
     let (mut m, mut all, mut km, mut first) = (M::default(), Vec::new(), Kinds::default(), None);
     let (mut cov, mut pur) = ([(0usize, 0usize); 4], [(0usize, 0usize); 5]);
     for ep in 0..25u64 {
-        let tr = episode(World::new(2_000_000 + seed * 1000 + ep), pol, &mut cont, &mut r, &mut km, &mut m);
+        let tr = episode(World::new(2_000_000 + seed * 1000 + ep), pol, &mut cont, &mut r, &mut km, &mut m, None);
         l2::tally(&tr, &mut cov, &mut pur);
         all.extend(tr.tracks);
         if first.is_none() && all.iter().filter(|t| t.frames >= 20).count() >= 4 && l2::cluster(seed, &all, cov, pur).pushable {
@@ -331,7 +343,7 @@ fn run(seeds: &[u64]) -> Vec<Vec<R>> {
     })
 }
 
-fn per_k(n: usize, m: &M) -> f32 {
+pub(crate) fn per_k(n: usize, m: &M) -> f32 {
     1000.0 * n as f32 / m.sc.steps as f32
 }
 
