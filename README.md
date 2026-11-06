@@ -15,6 +15,7 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
 | Pixel-world learner | finds itself (92-94%; 94% subpixel with perception v2), kinds by behavior, "moves unless blocked" physics, fair-test planning wins (L5c 62-71% vs greedy 55%), spoken words grounded (all 4 bound), box instructions 32-37% | 2D toy world; perception and object choice remain the bottleneck; curiosity policies never beat random at discovering kinds |
 | ARC-AGI-1 | 12.0% evaluation (0.2% at the start) with an MDL-ranked object DSL; a learned prior halves search nodes | library learning found nothing worth compressing; far from frontier systems |
 | Concepts across scripts and languages | never-shown pairings (७ → "seven") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
+| New physics, found alone (L8 momentum world) | learns "a pushed block slides until something stops it" from its own observations: 86-88% of held-out slides predicted (L4: 0%); planning with it 84-85% vs unchanged L4 model 79-81% vs greedy 77-78% (paired wins) | the "no harm in the old world" check failed by 0.1 point (-2.1 vs a 2-point limit); two momentum-only planner settings were needed on dev |
 | Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
 
 ## Data
@@ -626,6 +627,38 @@ Learned P(move) when free / occupied, on new seeds:
 - It tries about 2.1 candidates per box goal. Ending on a ghost drops from 90-98 per set to 14-15.
 - Remaining failures mostly end on a rock after the real block was rejected: the block cannot reach that target (for example, against a wall), or the self-estimate was wrong.
 - L6's word-recognition count used to vary slightly between runs (860-863 of 864). The cause was nondeterministic espeak breathy voices, fixed by the synthesis cache (see Data). L6 output is now identical across runs.
+
+## Agent L8 (done, half win): momentum world (`agent/src/l8.rs`, `cargo run --release -- l8 [new]`)
+
+- One new law, behind a flag (`World::slide`): a pushed block slides on in the push direction until a wall, a static item or another block stops it, instead of moving one cell. Everything else is the cell world. The default world is unchanged; all earlier modes print identical results.
+- The learner is not told. After a push that went through (something, me, moved into the object's patch), it looks along the push line for the first patch that now looks like the object did. That is where the object went. It counts, past the first patch, "went on one more patch" vs "stopped", by whether the next patch is free or occupied in L4's occupancy estimate. That is the same contingency as L4, asked again at every patch. In the cell world it learns P(go on) ≈ 0, which is L4's one-cell rule. Nothing about sliding is coded.
+- A, prediction: L4 unchanged vs L4 + "go on", counts from even episodes of the 25-world L4 life, scored on odd episodes, on contacts with true blocks.
+- B, planning: the L5c fair protocol (arm-independent ground-truth goals with a sliding oracle, one learner snapshot per arm, 60 steps, paired McNemar). L8 = L5c whose planner also uses the learned P(go on), and which looks for the object at the predicted stop (the tracker cannot follow a jump of more than one patch).
+- Two momentum-only settings were fixed on dev 1-3 and apply to L5c and L8 alike. Optimism is mean + 2 sd: with + 1 sd, both arms called 84% of dev goals "not pushable", because blocks end up stuck on walls and the pooled prior drops. The planner uses L6b's occupancy: with L4's, salient floor and distractors stopped predicted slides early. The first observation rule (flow: "something arrived") was too noisy and was replaced on dev by the look-alike rule.
+- Win rules fixed in advance. A: on both new sets, L8 beats L4 given that the block moved (momentum), and in the cell world stays within 2 points of L4 on all held-out block contacts. B: L8 beats L5c and greedy on both sets, pooled McNemar p < 0.05 against each. Verdict on never-seen seeds 67-72, run once.
+
+| A: held-out block contacts, displacement correct | seeds 67-69 | seeds 70-72 |
+|---|---|---|
+| momentum, given it moved: L4 / **L8** | 54.3% / **93.5%** (46) | 23.8% / **90.5%** (42) |
+| momentum, given it moved ≥ 2 cells: L4 / L8 | 0% / 85.7% (21) | 0% / 87.5% (32) |
+| momentum, all contacts: L4 / L8 | 93.3% / 88.6% (404) | 72.4% / 65.0% (123) |
+| cells, all contacts: L4 / L8 | 97.6% / 95.9% (753) | 95.9% / 93.8% (483) |
+| learned P(go on), still things, next free / occupied | 0.99 / 0.11 | 0.99 / 0.18 |
+
+| B: goal success, momentum world (60 steps) | seeds 67-69 (546) | seeds 70-72 (544) |
+|---|---|---|
+| random | 4.4% | 4.4% |
+| greedy, no model | 76.6% | 77.8% |
+| L5c, L4 model unchanged | 78.9% | 81.4% |
+| **L8, L5c + learned sliding** | **84.1%** | **85.3%** |
+| oracle | 100% | 100% |
+
+- B: WIN. McNemar pooled, L8 vs L5c: b = 58, c = 9; L8 vs greedy: b = 138, c = 56; both p < 1e-4. L8's predicted pushes that leave the goal block in place drop from 34-44% (L5c) to 21-30%.
+- A: FAILS as pre-registered, on the no-harm clause only. Where it matters, the new law is learned: given that the block moved, L8 predicts where it stops 90-94% of the time, against L4's 24-54% (L4 can only say "one cell", which is never right for a slide). But in the cell world L8 is 1.7 and 2.1 points below L4 over all contacts, and the limit was 2.
+- The loss is in the first-patch decision ("did it move at all"), not in "go on": given that the block moved, both are 100% in the cell world. L8 learns that decision from its look-alike observation, which sometimes misses a real move, so it predicts "stays" a little more often than L4. The same effect makes L8 worse than L4 over all momentum contacts (88.6 vs 93.3%, 65.0 vs 72.4%), where most contacts are blocked pushes. Keeping L4's own "moved" for the first patch would likely have avoided this. That was not tested before the verdict.
+- Dev (seeds 1-3, settings fixed there): L8 84.0%, L5c 80.8%, greedy 77.3%; A given it moved 85.7% vs 21.4%.
+- Greedy is strong here (77%): most reachable targets are cells where a slide stops, so one push along the right line often does it. Without the two dev settings, both planners were far below greedy (12-13%).
+- Remaining L8 failures: no object or no pushable prior at goal time (about 45%), self-estimate errors (about 23%), other no-plan-at-start (about 15%), and distractor interference (about 13%).
 
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
