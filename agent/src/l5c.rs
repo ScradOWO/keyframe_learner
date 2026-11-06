@@ -20,6 +20,13 @@
 //! verdict sets 34-36 and 37-39, run once. Win: L5c's pooled success rate beats greedy's on both verdict sets, AND
 //! the McNemar exact test pooled over both sets has L5c-only successes > greedy-only successes with p < 0.05.
 //! L5c vs L5 is reported, not part of the win.
+//!
+//! `subpixel` (written before its verdict seeds were run; dev = seeds 1-3): the same protocol in the subpixel room, L1b
+//! vote vision. Goal: a true block's home patch (center within that 4x4 patch) onto a target patch 2-5 away that
+//! `l5fair::oracle_sub` reaches within 120 steps (`l5fair::fair_goal_sub`). Changes behind the flag, set on dev:
+//! the executor re-issues a step up to 4 times while (me, object) is still on its way; L5c ignores kinds (every
+//! goal object is unknown: pooled prior + own pushes) and does not treat patches next to "me" as obstacles.
+//! Verdict sets 40-42 and 43-45, run once; same win rule.
 
 use crate::l1::NP;
 use crate::l2::Tracker;
@@ -87,6 +94,7 @@ pub struct Unknown {
     pending: Option<(usize, usize, usize)>, // (object patch before, predicted patch after, context)
     pub tries: usize,
     pub moved: usize,
+    pub patient: bool, // subpixel: the executor is still waiting on this push, so "not moved yet" is no outcome
 }
 
 impl Unknown {
@@ -106,6 +114,10 @@ impl Unknown {
     pub fn resolve(&mut self, obj: usize, tracked: bool, sal: &[bool]) -> Option<usize> {
         let (o0, pred, c) = self.pending.take()?;
         let moved = obj != o0 || (!tracked && sal[pred]);
+        if !moved && self.patient {
+            self.pending = Some((o0, pred, c));
+            return None;
+        }
         let d = &mut self.own[c];
         (d.0, d.1) = (d.0 + 1, d.1 + moved as usize);
         self.moved += moved as usize;
@@ -149,12 +161,22 @@ fn table(seeds: &[u64], rs: &[(Vec<[Out; 5]>, usize)]) -> ([usize; 5], usize, us
     (succ, n, b, c)
 }
 
-/// `new`: the verdict sets 34-36 and 37-39, run once. Otherwise the dev set 1-3.
-pub fn main(new: bool) {
+/// `new`: the verdict sets 34-36 and 37-39 (`sub`: 40-42 and 43-45), run once. Otherwise the dev set 1-3.
+/// `sub`: the subpixel world (`SubWorld`, L1b vote vision); goals in `l5fair::fair_goal_sub`, 120 steps.
+pub fn main(new: bool, sub: bool) {
     let start = std::time::Instant::now();
-    let sets: Vec<Vec<u64>> = if new { vec![vec![34, 35, 36], vec![37, 38, 39]] } else { vec![vec![1, 2, 3]] };
-    println!("L5c, cells: l5fair protocol (ground-truth goals, 60 steps, one learner snapshot per arm) plus L5c: still salient blobs as unknown-kind objects, optimistic push model (Beta prior strength S = {S}, mean + 1 sd > 0.5).");
-    let all: Vec<Vec<(Vec<[Out; 5]>, usize)>> = sets.iter().map(|s| std::thread::scope(|sc| s.iter().map(|&x| sc.spawn(move || seed_run::<5>(x, &[0, 1, 2, 3, 4]))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())).collect();
+    let sets: Vec<Vec<u64>> = match (new, sub) {
+        (true, false) => vec![vec![34, 35, 36], vec![37, 38, 39]],
+        (true, true) => vec![vec![40, 41, 42], vec![43, 44, 45]],
+        _ => vec![vec![1, 2, 3]],
+    };
+    if sub {
+        println!("L5c, subpixel: l5fair protocol (ground-truth goals: a true block's home patch onto an oracle-solved target patch 2-5 away, {} steps, one learner snapshot per arm) plus L5c (Beta prior strength S = {S}, mean + 1 sd > 0.5), executor patience {}.", crate::l5::SUB_GOAL_STEPS, 4);
+    } else {
+        println!("L5c, cells: l5fair protocol (ground-truth goals, 60 steps, one learner snapshot per arm) plus L5c: still salient blobs as unknown-kind objects, optimistic push model (Beta prior strength S = {S}, mean + 1 sd > 0.5).");
+    }
+    let run = |x: u64| if sub { seed_run::<5, crate::pixel::SubWorld>(x, &[0, 1, 2, 3, 4]) } else { seed_run::<5, crate::pixel::World>(x, &[0, 1, 2, 3, 4]) };
+    let all: Vec<Vec<(Vec<[Out; 5]>, usize)>> = sets.iter().map(|s| std::thread::scope(|sc| s.iter().map(|&x| sc.spawn(move || run(x))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())).collect();
     let t: Vec<_> = sets.iter().zip(&all).map(|(s, rs)| table(s, rs)).collect();
     if new {
         // Pre-registered (module doc).

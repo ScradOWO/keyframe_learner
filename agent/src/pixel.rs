@@ -247,14 +247,14 @@ impl Room for World {
 // L1b: the same room with 1-px positions and variable speed. Objects keep the 4x4 size, but sit at any
 // pixel, so they straddle up to 4 patches and the patch grid no longer aligns with object boundaries.
 const MAX_SPEED: usize = 3; // px per step, drawn uniformly in 1..=MAX_SPEED per step for body and distractors
-const LO: usize = CELL; // object top-left range inside the walls
-const HI: usize = PX - 2 * CELL;
+pub(crate) const LO: usize = CELL; // object top-left range inside the walls
+pub(crate) const HI: usize = PX - 2 * CELL;
 
-fn inside(p: Pos) -> Option<Pos> {
+pub(crate) fn inside(p: Pos) -> Option<Pos> {
     (p.0 >= LO && p.0 <= HI && p.1 >= LO && p.1 <= HI).then_some(p)
 }
 
-fn overlap(a: Pos, b: Pos) -> bool {
+pub(crate) fn overlap(a: Pos, b: Pos) -> bool {
     a.0.abs_diff(b.0) < CELL && a.1.abs_diff(b.1) < CELL
 }
 

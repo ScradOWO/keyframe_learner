@@ -198,15 +198,18 @@ impl Contingency {
     /// L5's learned self-motion: the shift that action `a` adds most often, in patches per frame beyond its rate
     /// under the other actions; None ("this action does not move me") unless that excess is over `min_excess`.
     /// An excess, not pmi: under Laplace smoothing a never-seen symbol has positive pmi for every action.
-    /// Cell-world symbols only (9 shifts + unmatched).
+    /// Cell-world symbols (9 shifts + unmatched), or L1b's 25 subpixel symbols decoded to a direction (L5c subpixel).
     pub fn motion(&self, a: usize, min_excess: f64) -> Option<(isize, isize)> {
+        let sub = self.c[0].len() == Mode::Sub { vote: true, coarse: false }.nf();
+        let (n, still) = if sub { (25u8, 12u8) } else { (9u8, STILL) };
+        let dec = |f: u8| if sub { (((f % 5) as isize - 2).signum(), ((f / 5) as isize - 2).signum()) } else { disp(f) };
         let na: f64 = self.c[a].iter().sum();
         let rest: f64 = self.c.iter().flatten().sum::<f64>() - na;
         let excess = |f: usize| {
             let other: f64 = self.c.iter().map(|r| r[f]).sum::<f64>() - self.c[a][f];
             (self.c[a][f] / na.max(1.0) - other / rest.max(1.0)) * (NP * NP) as f64
         };
-        (0..9u8).filter(|&f| f != STILL).map(|f| (f, excess(f as usize))).max_by(|x, y| x.1.total_cmp(&y.1)).filter(|x| x.1 > min_excess).map(|x| disp(x.0))
+        (0..n).filter(|&f| f != still).map(|f| (f, excess(f as usize))).max_by(|x, y| x.1.total_cmp(&y.1)).filter(|x| x.1 > min_excess).map(|x| dec(x.0))
     }
 }
 

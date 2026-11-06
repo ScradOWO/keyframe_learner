@@ -513,6 +513,29 @@ Learned P(move) when free / occupied, on new seeds:
 - Remaining failures: "no plan at start" from the learner's own occupancy or self-estimate (44-51% of failures), no blob on the object (12-19%), self-estimate errors (12-15%), and distractor interference (11-15%). The next limit is perception, not physics or planning.
 - What this is: a learner that found itself, objects and push physics from raw pixels, and now plans multi-step pushes toward its own goals, beating a strong model-free baseline under a fair, paired, pre-registered test. It is still a 2D toy world with grid-aligned motion.
 
+## Agent L5c, subpixel world (done): the win holds, but absolute success is low
+
+- Same fair protocol, in the realistic-motion world (1-px positions, 1-3 px/step). Goals: move a true block's home patch onto a target patch 2-5 patches away, kept only if a ground-truth heuristic oracle solves them in 120 steps (arm-independent; oracle = 100% by construction). Budget: 120 steps.
+- Subpixel-only changes, made on dev 1-3 before the verdict, apply to L5c and the executor:
+  - the executor re-issues a plan step up to 4 times while things still move toward prediction;
+  - L5c uses the pooled push prior instead of learned kinds;
+  - patches next to the self are not obstacles.
+- These lifted dev from 13.7% to 18.9%. Without them, L5c probably would not have won.
+- Verdict on never-seen seeds 40-45, run once:
+
+| goal success (120 steps) | seeds 40-42 | seeds 43-45 |
+|---|---|---|
+| random | 1.4% | 0.2% |
+| greedy | 13.0% | 11.6% |
+| L5 | 0.5% | 1.4% |
+| **L5c** | **23.2%** | **19.5%** |
+| oracle | 100% | 100% |
+
+- McNemar L5c vs greedy, pooled: b = 179, c = 73 (p < 1e-4). The pre-registered win is met.
+- This beats a weak baseline. Greedy itself drops from 55% (cells) to 12-13%, and both learners are far from the oracle.
+- Failures are dominated by perception. Self-estimate errors are about 53% (an overstatement: the flag is coarse here). Objects not segmented are about 28%: a block merges into a blob larger than 6 patches.
+- The honest summary of the agent track: the mechanisms (self from contingency, kinds from behavior, contextual physics, optimistic planning with still objects) survive realistic motion, but perception is the bottleneck. The next real step is better vision, not better planning.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).

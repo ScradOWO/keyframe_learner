@@ -182,7 +182,7 @@ pub(crate) fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut 
 /// `episode` on a borrowed world. Also returns the learner's end state: (tracker, trace, last frame, actions taken).
 /// L5 (src/l5.rs) continues from that state; the actions let it rebuild the world by replay (`Rng` is not `Clone`).
 #[allow(clippy::type_complexity)]
-pub(crate) fn episode_in(w: &mut World, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, mut cx: Option<&mut crate::l4::Ctx>) -> (Tracker, Vec<f32>, Vec<f32>, Vec<usize>) {
+pub(crate) fn episode_in<W: crate::l5::Arena>(w: &mut W, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, mut cx: Option<&mut crate::l4::Ctx>) -> (Tracker, Vec<f32>, Vec<f32>, Vec<usize>) {
     let (mut prev, mut trace, mut tr) = (w.frame(), vec![0f32; NP * NP], Tracker::new());
     let mut acts = Vec::with_capacity(l1::EP_LEN);
     let (mut cur, mut bumped, mut last) = (None::<Target>, vec![false; NP * NP], None::<(usize, usize)>);
@@ -239,7 +239,7 @@ pub(crate) fn episode_in(w: &mut World, pol: usize, cont: &mut Contingency, r: &
         let pushed = w.step(a);
         acts.push(a);
         let next = w.frame();
-        let vis = see(Mode::Cells, &prev, &next);
+        let vis = see(crate::l5::mode::<W>(), &prev, &next);
         let pmi: Vec<f32> = vis.sym.iter().map(|&f| cont.pmi(a, f)).collect();
         let new_trace = carry(&trace, &vis.d, &pmi);
         cont.learn(a, &vis.sym);

@@ -28,16 +28,59 @@ use crate::l3::{aim, argmax, blobs};
 use crate::l3b::Kinds;
 use crate::l3c::{self, M, MIN_OBS, candidates, own_patches};
 use crate::l4::{Ctx, Pre};
-use crate::pixel::{ACTIONS, G, Pos, Truth, World, neighbor};
+use crate::pixel::{ACTIONS, G, Pos, Room, SubWorld, Truth, World, neighbor};
 use crate::stats;
 use keyframe::model::Rng;
 use std::collections::VecDeque;
 
 const WORLDS: u64 = 200; // goal worlds per seed (at most one goal each; most have no goal the learner believes it can reach)
 const GOAL_STEPS: usize = 60; // step budget per goal
+pub(crate) const SUB_GOAL_STEPS: usize = 120; // L5c subpixel: 1-3 px per step instead of 4, so twice the budget
+const PATIENCE: usize = 4; // L5c subpixel: re-issues of a plan step while (me, object) has not reached its predicted patches
 const DIST: (usize, usize) = (2, 5); // target distance from the object, patches
 const MOTION_MIN: f64 = 0.25; // patches per frame an action's shift must exceed its rate under other actions by
 const ARMS: [&str; 4] = ["random", "greedy (no model)", "L5 plan (learned model)", "oracle (ground truth)"];
+
+/// A world the L5 harness runs in: the cell world, or `SubWorld` (L5c `subpixel`).
+pub(crate) trait Arena: Room + Sized {
+    const SUB: bool;
+    fn make(seed: u64) -> Self;
+    /// Ground truth: first action moving block `bi` toward target patch `goal`, or None.
+    fn oracle(&self, bi: usize, goal: Pos) -> Option<usize>;
+    /// Ground truth: an arm-independent goal (block, target patch); `ws`/`acts` rebuild this world by replay.
+    fn fair_goal(&self, gr: &mut Rng, ws: u64, acts: &[usize]) -> Option<(usize, Pos)>;
+}
+
+impl Arena for World {
+    const SUB: bool = false;
+    fn make(seed: u64) -> Self {
+        World::new(seed)
+    }
+    fn oracle(&self, bi: usize, goal: Pos) -> Option<usize> {
+        oracle(self, bi, goal)
+    }
+    fn fair_goal(&self, gr: &mut Rng, _: u64, _: &[usize]) -> Option<(usize, Pos)> {
+        crate::l5fair::fair_goal(self, gr)
+    }
+}
+
+impl Arena for SubWorld {
+    const SUB: bool = true;
+    fn make(seed: u64) -> Self {
+        SubWorld::new(seed)
+    }
+    fn oracle(&self, bi: usize, goal: Pos) -> Option<usize> {
+        crate::l5fair::oracle_sub(&self.t, bi, goal)
+    }
+    fn fair_goal(&self, gr: &mut Rng, ws: u64, acts: &[usize]) -> Option<(usize, Pos)> {
+        crate::l5fair::fair_goal_sub(&self.t, gr, ws, acts)
+    }
+}
+
+/// The vision a world gets: L1's cell matcher, or L1b's vote matcher in the subpixel world.
+pub(crate) fn mode<W: Arena>() -> Mode {
+    if W::SUB { Mode::Sub { vote: true, coarse: false } } else { Mode::Cells }
+}
 
 pub(crate) fn shift(p: usize, (dx, dy): (isize, isize)) -> Option<usize> {
     let (x, y) = ((p % NP) as isize + dx, (p / NP) as isize + dy);
@@ -133,6 +176,8 @@ pub struct Exec {
     pub surprises: usize,  // observed (me, obj) differed from the prediction: replan
     pub push_fails: usize, // of which a predicted push that left the object in place
     pub noplan: usize,     // steps with no plan found
+    pub sub: bool,         // L5c subpixel: wait (re-issue the step) while (me, obj) is still on its way
+    pub wait: usize,       // re-issues of the pending step so far
 }
 
 impl Exec {
@@ -141,6 +186,11 @@ impl Exec {
         if self.blocked.is_empty() {
             self.blocked = vec![false; NP * NP];
         }
+        if self.will_wait(me, obj) {
+            self.wait += 1;
+            return self.pending.map(|p| p.0.a);
+        }
+        self.wait = 0;
         if let Some((s, me0, obj0)) = self.pending.take() {
             if (me, obj) != (s.me, s.obj) {
                 self.surprises += 1;
@@ -167,6 +217,11 @@ impl Exec {
         let s = self.plan.pop_front()?;
         self.pending = Some((s, me, obj));
         Some(s.a)
+    }
+    /// Subpixel only: me and the object are each where they were or where the step predicts, not both arrived
+    /// yet, and patience is left. A 1-3 px step needs several actions to change patches.
+    pub fn will_wait(&self, me: usize, obj: usize) -> bool {
+        self.sub && self.wait < PATIENCE && self.pending.is_some_and(|(s, me0, obj0)| (me == me0 || me == s.me) && (obj == obj0 || obj == s.obj) && (me, obj) != (s.me, s.obj))
     }
 }
 
@@ -298,8 +353,8 @@ fn true_cell(t: &Truth, id: i8) -> Option<Pos> {
     Some(Truth::home(p))
 }
 
-pub(crate) fn replay(ws: u64, acts: &[usize]) -> World {
-    let mut w = World::new(ws);
+pub(crate) fn replay<W: Arena>(ws: u64, acts: &[usize]) -> W {
+    let mut w = W::make(ws);
     w.frame();
     for &a in acts {
         w.step(a);
@@ -310,16 +365,16 @@ pub(crate) fn replay(ws: u64, acts: &[usize]) -> World {
 
 /// One arm on one goal. Perception and learning are the same in every arm (L1 trace, L2b tracker, L3c kinds,
 /// L4 counts); only the action choice differs. Arm 4 is L5c (src/l5c.rs): L5 plus still blobs as unknown-kind objects.
-pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &mut Rng) -> Out {
+pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal, r: &mut Rng) -> Out {
     let mut o = Out { goals: 1, ..Default::default() };
-    let mut ex = Exec::default();
+    let mut ex = Exec { sub: W::SUB, ..Default::default() };
     let (mut obj, mut pred) = (g.obj, None::<usize>);
     let gcell = (g.goal % NP, g.goal / NP);
-    let bi = (g.id >= 1 && (g.id as usize) <= w.blocks.len()).then(|| g.id as usize - 1);
-    o.solvable = bi.is_some_and(|bi| oracle(w, bi, gcell).is_some()) as usize;
+    let bi = (g.id >= 1 && (g.id as usize) <= w.truth().blocks.len()).then(|| g.id as usize - 1);
+    o.solvable = bi.is_some_and(|bi| w.oracle(bi, gcell).is_some()) as usize;
     let (mut track, mut kind, mut last_flags) = (g.track, g.kind, [false; 4]);
     let (mut unk, mut still) = (crate::l5c::Unknown::new(&mind.cx), false); // L5c only
-    for step in 0..GOAL_STEPS {
+    for step in 0..if W::SUB { SUB_GOAL_STEPS } else { GOAL_STEPS } {
         let me = argmax(&mind.trace);
         let t0 = w.truth();
         let own0 = patch_owners(&t0);
@@ -348,6 +403,7 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
         }
         if arm == 4 {
             still |= step == 0 && track.is_none() && crate::l5c::still_object(obj, &own, &mind.tr, &mind.prev);
+            unk.patient = ex.will_wait(me, obj);
             if let Some(p) = unk.resolve(obj, track.is_some(), &crate::l3::salient(&mind.prev)) {
                 obj = p; // it moved, untracked so far: it is where the push put it
             }
@@ -359,12 +415,15 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
             2 | 4 => {
                 let known = kind.and_then(|k| mind.cx.pk.get(k).copied());
                 // L5c: no kind with free-push evidence yet -> unknown kind, optimistic push model (src/l5c.rs)
-                let unknown = arm == 4 && (track.is_some() || still) && known.is_none_or(|k| k[0].0 == 0);
+                // subpixel: kinds are unreliable there (L2b ARI ~0.5), so the object's own pushes decide, from the pooled prior
+                let unknown = arm == 4 && (track.is_some() || still) && (W::SUB || known.is_none_or(|k| k[0].0 == 0));
                 let m = if unknown { Model { p: unk.p(), ..Model::learned(&mind.cont, [(0, 0); 2]) } } else { Model::learned(&mind.cont, known.unwrap_or([(0, 0); 2])) };
-                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && track.is_none_or(|t| mind.tr.labels[p] != Some(t))).collect();
+                // subpixel L5c: my body straddles up to 4 patches, so patches next to "me" are not obstacles (failed moves still mark them)
+                let mine = |p: usize| arm == 4 && W::SUB && (p % NP).abs_diff(me % NP) <= 1 && (p / NP).abs_diff(me / NP) <= 1;
+                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && !mine(p) && track.is_none_or(|t| mind.tr.labels[p] != Some(t))).collect();
                 let s0 = ex.surprises;
                 let a = ex.act(me, obj, g.goal, &occ, &m);
-                if let Some((s, _, _)) = ex.pending.filter(|p| unknown && a.is_some() && p.0.push) {
+                if let Some((s, _, _)) = ex.pending.filter(|p| unknown && a.is_some() && p.0.push && ex.wait == 0) {
                     unk.attempt(obj, s.obj, (occ[s.obj] || ex.blocked[s.obj]) as usize);
                 }
                 // ---- failure diagnostics (ground truth, scoring only) ----
@@ -386,13 +445,13 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
                 push_pred = ex.pending.is_some_and(|p| p.0.push) && a.is_some();
                 a.unwrap_or_else(|| r.below(4))
             }
-            _ => bi.and_then(|bi| oracle(w, bi, gcell)).unwrap_or_else(|| r.below(4)),
+            _ => bi.and_then(|bi| w.oracle(bi, gcell)).unwrap_or_else(|| r.below(4)),
         };
         // ---- act and perceive (as in l3c::episode) ----
         mind.tr.aim = Some(aim(me, a));
         let pushed = w.step(a);
         let next = w.frame();
-        let vis = see(Mode::Cells, &mind.prev, &next);
+        let vis = see(mode::<W>(), &mind.prev, &next);
         let pmi: Vec<f32> = vis.sym.iter().map(|&f| mind.cont.pmi(a, f)).collect();
         let new_trace = carry(&mind.trace, &vis.d, &pmi);
         mind.cont.learn(a, &vis.sym);
@@ -492,7 +551,7 @@ fn seed_run(seed: u64) -> SeedOut {
         tr.aim = None;
         let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone() };
         for (arm, acc) in out.arms.iter_mut().enumerate() {
-            let mut w2 = replay(ws, &acts);
+            let mut w2: World = replay(ws, &acts);
             assert_eq!(w2.truth(), w.truth(), "replay rebuilds the world");
             let mut mind = base.clone();
             let mut ar = Rng::new(seed * 7_777 + ep * 31 + 5);

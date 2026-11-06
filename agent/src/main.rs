@@ -188,7 +188,7 @@ fn main() {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
     }
     if arg("l5c") {
-        return l5c::main(arg("new"));
+        return l5c::main(arg("new"), arg("subpixel"));
     }
     if arg("l5fair") {
         return l5fair::main(arg("new"));

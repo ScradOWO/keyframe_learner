@@ -18,12 +18,13 @@
 //! verdict sets 28-30 and 31-33, run once. Win: L5's pooled success rate beats greedy's on both verdict sets,
 //! AND the McNemar exact test pooled over both sets (L5-only successes > greedy-only successes) gives p < 0.05.
 
-use crate::l1::{self, Mode, NP};
+use crate::l1::{self, NP};
 use crate::l3b::Kinds;
 use crate::l3c::{self, M};
 use crate::l4::Ctx;
-use crate::l5::{self, Goal, Mind, Out};
-use crate::pixel::{G, Pos, World};
+use crate::l5::{self, Arena, Goal, Mind, Out};
+use crate::pixel::{G, PX, Pos, Room, SubWorld, Truth, World, inside, overlap};
+use std::collections::VecDeque;
 use crate::stats;
 use keyframe::model::Rng;
 
@@ -58,19 +59,116 @@ pub(crate) fn fair_goal(w: &World, gr: &mut Rng) -> Option<(usize, Pos)> {
     Some((*bi, tg[gr.below(tg.len())]))
 }
 
+const SUB_TRIES: usize = 20; // subpixel goal sampling: candidates drawn before a world is skipped
+
+/// Subpixel goal from ground truth only: a true block and a target patch 2-5 patches (Manhattan) from its home
+/// patch. Success = the block's home patch (the patch holding most of it, i.e. its center within that 4x4 patch)
+/// is the target. Drawn uniformly (block, then target), kept only if `oracle_sub` solves it within the budget on
+/// a replay of this world (the oracle arm then repeats that exact run), else redrawn without it.
+pub(crate) fn fair_goal_sub(t: &Truth, gr: &mut Rng, ws: u64, acts: &[usize]) -> Option<(usize, Pos)> {
+    let mut cands: Vec<(usize, Vec<Pos>)> = (0..t.blocks.len())
+        .map(|bi| {
+            let b = Truth::home(t.blocks[bi]);
+            (bi, (1..G - 1).flat_map(|y| (1..G - 1).map(move |x| (x, y))).filter(|&c| (DIST.0..=DIST.1).contains(&(c.0.abs_diff(b.0) + c.1.abs_diff(b.1)))).collect())
+        })
+        .collect();
+    for _ in 0..SUB_TRIES {
+        cands.retain(|x| !x.1.is_empty());
+        if cands.is_empty() {
+            return None;
+        }
+        let i = gr.below(cands.len());
+        let j = gr.below(cands[i].1.len());
+        let (bi, c) = (cands[i].0, cands[i].1.swap_remove(j));
+        let mut w: SubWorld = l5::replay(ws, acts);
+        for _ in 0..l5::SUB_GOAL_STEPS {
+            let Some(a) = oracle_sub(&w.t, bi, c) else { break };
+            w.step(a);
+            if Truth::home(w.t.blocks[bi]) == c {
+                return Some((bi, c));
+            }
+        }
+    }
+    None
+}
+
+/// Subpixel oracle on ground truth (pixels): push the block along one axis until its home patch matches the
+/// goal there, then along the other (x first unless that L-path is blocked; the block's 1-px sweep must stay
+/// clear of items and other blocks). Pushes from a zone behind the block (0-2 px gap, <= 1 px off its line);
+/// gets there by BFS over 1-px body moves in which no 1-3 px overshoot touches the block, items or other blocks.
+/// A push never overshoots: the home window is 4 px wide and a step moves at most 3. None = no way found.
+pub(crate) fn oracle_sub(t: &Truth, bi: usize, goal: Pos) -> Option<usize> {
+    let o = t.blocks[bi];
+    let h = Truth::home(o);
+    if h == goal {
+        return None;
+    }
+    let others = |p: Pos| t.items.iter().any(|&i| overlap(i, p)) || t.blocks.iter().enumerate().any(|(j, &b)| j != bi && overlap(b, p));
+    let hv = |p: Pos, ax: usize| if ax == 0 { Truth::home(p).0 } else { Truth::home(p).1 };
+    let gv = [goal.0, goal.1];
+    let sweep = |mut p: Pos, ax: usize| -> Option<Pos> {
+        while hv(p, ax) != gv[ax] {
+            let up = hv(p, ax) < gv[ax];
+            let v = if ax == 0 { &mut p.0 } else { &mut p.1 };
+            *v = if up { *v + 1 } else { *v - 1 };
+            if inside(p).is_none() || others(p) {
+                return None;
+            }
+        }
+        Some(p)
+    };
+    let ax = if h.0 == goal.0 { 1 } else if h.1 == goal.1 || sweep(o, 0).and_then(|p| sweep(p, 1)).is_some() { 0 } else { 1 };
+    sweep(o, ax).and_then(|p| sweep(p, 1 - ax))?;
+    let a = if ax == 0 { if goal.0 > h.0 { 3 } else { 2 } } else if goal.1 > h.1 { 1 } else { 0 };
+    let dirs: [(isize, isize); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+    let d = dirs[a];
+    let zone = |b: Pos| {
+        let (ex, ey) = (o.0 as isize - b.0 as isize, o.1 as isize - b.1 as isize);
+        let (along, perp) = if ax == 0 { (ex * d.0, ey) } else { (ey * d.1, ex) };
+        (4..=6).contains(&along) && perp.abs() <= 1
+    };
+    if zone(t.body) {
+        return Some(a);
+    }
+    let id = |p: Pos| p.1 * PX + p.0;
+    let (mut first, mut seen) = (vec![None::<usize>; PX * PX], vec![false; PX * PX]);
+    seen[id(t.body)] = true;
+    let mut q = VecDeque::from([t.body]);
+    while let Some(p) = q.pop_front() {
+        for (b, dd) in dirs.into_iter().enumerate() {
+            let mv = |k: isize| inside(((p.0 as isize + k * dd.0) as usize, (p.1 as isize + k * dd.1) as usize));
+            let Some(p1) = mv(1) else { continue };
+            if seen[id(p1)] {
+                continue;
+            }
+            let safe = (1..=3).all(|k| mv(k).is_none_or(|pk| !overlap(pk, o) && !others(pk)));
+            if !(safe || (b == a && zone(p1))) {
+                continue;
+            }
+            seen[id(p1)] = true;
+            first[id(p1)] = Some(first[id(p)].unwrap_or(b));
+            if zone(p1) {
+                return first[id(p1)];
+            }
+            q.push_back(p1);
+        }
+    }
+    None
+}
+
 /// Every arm in `order` on one goal, each from a fresh clone of `base` and a replayed world. Indexed by arm.
-pub(crate) fn run_arms<const N: usize>(ws: u64, acts: &[usize], base: &Mind, g: &Goal, order: &[usize], arm_seed: u64) -> [Out; N] {
+pub(crate) fn run_arms<const N: usize, W: Arena>(ws: u64, acts: &[usize], base: &Mind, g: &Goal, order: &[usize], arm_seed: u64) -> [Out; N] {
     let mut out: [Out; N] = std::array::from_fn(|_| Out::default());
     for &arm in order {
-        let mut w = l5::replay(ws, acts);
+        let mut w: W = l5::replay(ws, acts);
         let mut mind = base.clone();
         out[arm] = l5::run_arm(arm, &mut w, &mut mind, g, &mut Rng::new(arm_seed));
     }
     out
 }
 
-pub(crate) fn goal_of(bi: usize, (x, y): Pos, w: &World) -> Goal {
-    let b = w.blocks[bi];
+pub(crate) fn goal_of<W: Room>(bi: usize, (x, y): Pos, w: &W) -> Goal {
+    let b = Truth::home(w.truth().blocks[bi]);
     Goal { track: None, kind: None, obj: b.1 * NP + b.0, goal: y * NP + x, id: bi as i8 + 1 }
 }
 
@@ -101,25 +199,25 @@ pub(crate) fn cause(o: &Out) -> usize {
 }
 
 /// One seed's life and goals; every arm in `order` (indices < N) on each goal.
-pub(crate) fn seed_run<const N: usize>(seed: u64, order: &[usize]) -> (Vec<[Out; N]>, usize) {
-    let (mut cont, _) = l1::train(seed, Mode::Cells);
+pub(crate) fn seed_run<const N: usize, W: Arena>(seed: u64, order: &[usize]) -> (Vec<[Out; N]>, usize) {
+    let (mut cont, _) = l1::train(seed, l5::mode::<W>());
     let mut r = Rng::new(seed ^ 0x0013_A3F0); // same action RNG and worlds as L3c / L4 / L5
     let (mut km, mut m, mut cx) = (Kinds::default(), M::default(), Ctx { contextual: true, ..Default::default() });
     for ep in 0..25u64 {
-        l3c::episode(World::new(2_000_000 + seed * 1000 + ep), 2, &mut cont, &mut r, &mut km, &mut m, Some(&mut cx));
+        l3c::episode_in(&mut W::make(2_000_000 + seed * 1000 + ep), 2, &mut cont, &mut r, &mut km, &mut m, Some(&mut cx));
     }
     let mut gr = Rng::new(seed ^ 0x00FA_15A1); // goal sampling (ground truth only)
     let mut res = Vec::new();
     for ep in 0..WORLDS {
         let ws = 3_000_000 + seed * 1000 + ep;
-        let mut w = World::new(ws);
+        let mut w = W::make(ws);
         let (mut tr, trace, prev, acts) = l3c::episode_in(&mut w, 2, &mut cont, &mut r, &mut km, &mut m, Some(&mut cx));
-        let Some((bi, c)) = fair_goal(&w, &mut gr) else { continue };
+        let Some((bi, c)) = w.fair_goal(&mut gr, ws, &acts) else { continue };
         let g = goal_of(bi, c, &w);
         tr.aim = None;
-        assert_eq!(l5::replay(ws, &acts).truth(), w.truth(), "replay rebuilds the world");
+        assert_eq!(l5::replay::<W>(ws, &acts).truth(), w.truth(), "replay rebuilds the world");
         let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone() };
-        res.push(run_arms(ws, &acts, &base, &g, order, seed * 7_777 + ep * 31 + 5));
+        res.push(run_arms::<N, W>(ws, &acts, &base, &g, order, seed * 7_777 + ep * 31 + 5));
     }
     (res, WORLDS as usize)
 }
@@ -168,7 +266,7 @@ pub fn main(new: bool) {
     let start = std::time::Instant::now();
     let sets: Vec<Vec<u64>> = if new { vec![vec![28, 29, 30], vec![31, 32, 33]] } else { vec![vec![1, 2, 3]] };
     println!("L5 fair re-test, cells: ground-truth goals (move a true block to an oracle-reachable cell 2-5 away), {} steps per goal; every arm from one learner snapshot; L1 training, 25 L4 worlds, then {WORLDS} goal worlds per seed.", 60);
-    let all: Vec<Vec<(Vec<[Out; 4]>, usize)>> = sets.iter().map(|s| std::thread::scope(|sc| s.iter().map(|&x| sc.spawn(move || seed_run::<4>(x, &[0, 1, 2, 3]))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())).collect();
+    let all: Vec<Vec<(Vec<[Out; 4]>, usize)>> = sets.iter().map(|s| std::thread::scope(|sc| s.iter().map(|&x| sc.spawn(move || seed_run::<4, World>(x, &[0, 1, 2, 3]))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())).collect();
     let t: Vec<_> = sets.iter().zip(&all).map(|(s, rs)| table(s, rs)).collect();
     if new {
         // Pre-registered (module doc).
@@ -206,7 +304,7 @@ mod tests {
                 }
                 let goal = fair_goal(&w, &mut gr)?;
                 let base = Mind { prev, trace: vec![0.0; NP * NP], tr: Tracker::new(), cont: cont.clone(), km: Kinds::default(), cx: Ctx { contextual: true, ..Default::default() } };
-                let out = run_arms(ws, &acts, &base, &goal_of(goal.0, goal.1, &w), order, ep);
+                let out = run_arms::<4, World>(ws, &acts, &base, &goal_of(goal.0, goal.1, &w), order, ep);
                 cont.learn(acts[0], &vec![l1::STILL; NP * NP]); // the learner moves on between goals, arm-independently
                 Some((goal, out))
             })
