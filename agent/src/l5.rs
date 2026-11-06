@@ -49,7 +49,7 @@ fn dist(a: usize, b: usize) -> usize {
 }
 
 /// Laplace rate.
-fn rate((n, k): (usize, usize)) -> f32 {
+pub(crate) fn rate((n, k): (usize, usize)) -> f32 {
     (k as f32 + 1.0) / (n as f32 + 2.0)
 }
 
@@ -187,7 +187,7 @@ pub fn greedy(me: usize, obj: usize, goal: usize) -> usize {
 
 /// Oracle: BFS on the true world (cells; walls, items and other blocks are solid; distractors are not, as in
 /// `World::step`). First action, or None if the goal block cannot reach `goal`.
-fn oracle(w: &World, bi: usize, goal: Pos) -> Option<usize> {
+pub(crate) fn oracle(w: &World, bi: usize, goal: Pos) -> Option<usize> {
     let wall = |(x, y): Pos| x == 0 || y == 0 || x == G - 1 || y == G - 1;
     let solid = |p: Pos| wall(p) || w.items.contains(&p) || w.blocks.iter().enumerate().any(|(j, &b)| j != bi && b == p);
     let id = |(x, y): Pos| y * G + x;
@@ -228,39 +228,42 @@ fn oracle(w: &World, bi: usize, goal: Pos) -> Option<usize> {
 
 /// The learner's state that the arms clone.
 #[derive(Clone)]
-struct Mind {
-    prev: Vec<f32>,
-    trace: Vec<f32>,
-    tr: Tracker,
-    cont: Contingency,
-    km: Kinds,
-    cx: Ctx,
+pub(crate) struct Mind {
+    pub prev: Vec<f32>,
+    pub trace: Vec<f32>,
+    pub tr: Tracker,
+    pub cont: Contingency,
+    pub km: Kinds,
+    pub cx: Ctx,
 }
 
-struct Goal {
-    track: usize,
-    kind: usize,
-    obj: usize,  // object patch at goal time
-    goal: usize, // target patch
-    id: i8,      // ground truth: the true object at `obj` (scoring only)
+pub(crate) struct Goal {
+    pub track: Option<usize>, // None (l5fair): the arm adopts the learner's track on `obj` when it has one
+    pub kind: Option<usize>,  // None: the arm assigns the track's kind once it can
+    pub obj: usize,           // object patch at goal time
+    pub goal: usize,          // target patch
+    pub id: i8,               // ground truth: the true object at `obj` (scoring only)
 }
 
-#[derive(Default, Clone)]
-struct Out {
-    goals: usize,
-    success: usize,
-    steps: usize, // summed over successes
-    pushes_pred: usize,
-    pushes_wrong: usize, // predicted pushes after which the goal object did not truly move
+#[derive(Default, Clone, Debug, PartialEq)]
+pub(crate) struct Out {
+    pub goals: usize,
+    pub success: usize,
+    pub steps: usize, // summed over successes
+    pub pushes_pred: usize,
+    pub pushes_wrong: usize, // predicted pushes after which the goal object did not truly move
     plans: usize,
-    surprises: usize,
+    pub surprises: usize,
     push_fails: usize,
     noplan: usize,
-    hits: usize,
-    frames: usize,
+    pub hits: usize,
+    pub frames: usize,
     first_plan: usize, // goals where L5's first plan existed
     solvable: usize,   // ground truth: goals the oracle can solve at goal time (a true block, a true path)
     solved: usize,     // successes on those
+    // L5 arm diagnostics for l5fair (per goal, not summed by `add`):
+    pub start: u8, // no plan at step 0: 1 no track on the object, 2 kind not learned pushable, 3 other
+    pub ev: Option<[bool; 4]>, // first failed prediction / no-plan / believed-done event: [self wrong, object estimate on a distractor, distractor within 1 cell of body or object, object estimate wrong]
 }
 
 impl Out {
@@ -294,7 +297,7 @@ fn true_cell(t: &Truth, id: i8) -> Option<Pos> {
     Some(Truth::home(p))
 }
 
-fn replay(ws: u64, acts: &[usize]) -> World {
+pub(crate) fn replay(ws: u64, acts: &[usize]) -> World {
     let mut w = World::new(ws);
     w.frame();
     for &a in acts {
@@ -306,13 +309,14 @@ fn replay(ws: u64, acts: &[usize]) -> World {
 
 /// One arm on one goal. Perception and learning are the same in every arm (L1 trace, L2b tracker, L3c kinds,
 /// L4 counts); only the action choice differs.
-fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &mut Rng) -> Out {
+pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &mut Rng) -> Out {
     let mut o = Out { goals: 1, ..Default::default() };
     let mut ex = Exec::default();
     let (mut obj, mut pred) = (g.obj, None::<usize>);
     let gcell = (g.goal % NP, g.goal / NP);
     let bi = (g.id >= 1 && (g.id as usize) <= w.blocks.len()).then(|| g.id as usize - 1);
     o.solvable = bi.is_some_and(|bi| oracle(w, bi, gcell).is_some()) as usize;
+    let (mut track, mut kind, mut last_flags) = (g.track, g.kind, [false; 4]);
     for step in 0..GOAL_STEPS {
         let me = argmax(&mind.trace);
         let t0 = w.truth();
@@ -321,15 +325,42 @@ fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &mut Rng) ->
         let bl = blobs(&mind.prev);
         let (_, of) = candidates(me, &mind.tr, &bl, &own, &mut mind.km, true);
         let pre = Pre::new(me, &mind.prev, &mind.tr);
-        obj = observe(&mind.tr, g.track, obj, pred);
+        if track.is_none() {
+            // l5fair: the learner's track on the object's patch at goal time, or later one just born next to it
+            // that moved away from it (the object was untracked until it moved)
+            let born = |d: (isize, isize)| {
+                let q = shift(obj, d)?;
+                mind.tr.labels[q].filter(|&t| !own[q] && mind.tr.tracks[t].frames <= 1 && (mind.tr.tracks[t].v.0.signum(), mind.tr.tracks[t].v.1.signum()) == d)
+            };
+            track = mind.tr.labels[obj].filter(|_| step == 0 && !own[obj]).or_else(|| [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().find_map(born));
+        }
+        if kind.is_none() {
+            kind = track.and_then(|t| mind.km.assign(&mind.tr.tracks[t]));
+        }
+        if let Some(t) = track {
+            obj = observe(&mind.tr, t, obj, pred);
+        }
         let mut push_pred = false;
         let a = match arm {
             0 => r.below(ACTIONS),
             1 => greedy(me, obj, g.goal),
             2 => {
-                let m = Model::learned(&mind.cont, mind.cx.pk.get(g.kind).copied().unwrap_or([(0, 0); 2]));
-                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && mind.tr.labels[p] != Some(g.track)).collect();
+                let m = Model::learned(&mind.cont, kind.and_then(|k| mind.cx.pk.get(k).copied()).unwrap_or([(0, 0); 2]));
+                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && track.is_none_or(|t| mind.tr.labels[p] != Some(t))).collect();
+                let s0 = ex.surprises;
                 let a = ex.act(me, obj, g.goal, &occ, &m);
+                // ---- failure diagnostics (ground truth, scoring only) ----
+                let at = |p: Pos| p.1 * NP + p.0;
+                let (body, tobj) = (Truth::home(t0.body), true_cell(&t0, g.id));
+                let dis: Vec<Pos> = t0.distractors.iter().map(|&d| Truth::home(d)).collect();
+                let near = |q: Pos| dis.iter().any(|d| d.0.abs_diff(q.0) <= 1 && d.1.abs_diff(q.1) <= 1);
+                let flags = [me != at(body), dis.iter().any(|&d| at(d) == obj), near(body) || tobj.is_some_and(near), tobj.map(at) != Some(obj)];
+                if step == 0 && a.is_none() {
+                    o.start = if track.is_none() { 1 } else if m.p[0] <= 0.5 { 2 } else { 3 };
+                } else if o.ev.is_none() && o.start == 0 && (ex.surprises > s0 || a.is_none()) {
+                    o.ev = Some(std::array::from_fn(|i| flags[i] || last_flags[i])); // the failed step and the one before it
+                }
+                last_flags = flags;
                 if step == 0 && a.is_some() {
                     o.first_plan += 1;
                 }
@@ -436,7 +467,7 @@ fn seed_run(seed: u64) -> SeedOut {
         let ((track, kind, obj), tg) = &feasible[gr.below(feasible.len())];
         let (track, kind, obj, goal) = (*track, *kind, *obj, tg[gr.below(tg.len())]);
         let id = patch_owners(&w.truth())[obj];
-        let g = Goal { track, kind, obj, goal, id };
+        let g = Goal { track: Some(track), kind: Some(kind), obj, goal, id };
         out.is_block += (id >= 1 && (id as usize) <= w.blocks.len()) as usize;
         // ---- the arms, from the same world and learner state ----
         tr.aim = None;

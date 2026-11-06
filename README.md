@@ -399,7 +399,7 @@ Learned P(move) when free / occupied, on new seeds:
 - Contextual curiosity adds nothing measurable over L3c, and the agent still makes over 1,300 blocked pushes per set. Suspected, not verified: once every kind is known, the nearest thing still gets targeted.
 - Purposeful pushing pays off in knowledge rather than discovery. Its 5x more contacts give 6-12x more bits of learned physics than random.
 
-## Agent L5 (done): self-set goals and planning with the learned world model (`agent/src/l5.rs`)
+## Agent L5: self-set goals and planning (`agent/src/l5.rs`). SUPERSEDED: the fair re-test below overturns the win
 
 - The agent sets its own goals: move an object of a learned pushable kind to a target cell 2-5 cells away. The object must itself have moved once when pushed into free space.
 - It plans by imagination, with BFS over (body, object) using only learned models: L1 self-motion, L4 push physics (a push is allowed only when P(move) > 0.5), and its own occupancy estimate. It replans when reality differs from the prediction.
@@ -419,6 +419,22 @@ Learned P(move) when free / occupied, on new seeds:
 - Main caveat, a goal-selection bias: a goal counts as reachable only if L5's own planner can plan it. That tilts the comparison toward L5 (the oracle still finds about 7% of goals unsolvable). A fair re-test samples goals independently of any arm.
 - A dev fix before the verdict: Laplace smoothing made never-seen diagonal self-motions look plausible, so motion now uses each action's excess rate over other actions.
 - The 8-10% of oracle-solvable goals that L5 misses are undiagnosed.
+
+## Agent L5 fair re-test (done): the L5 win does not hold (`agent/src/l5fair.rs`)
+
+- Goals are now arm-independent. Ground truth is used only to choose goals: a true pushable block, plus a target 2-5 cells away that is reachable by a ground-truth push plan. Every arm gets the same goals from the same learner state. The comparison is paired (McNemar exact). The harness was frozen on dev seeds 1-3, then run once on never-seen seeds 28-33.
+
+| goal success (60 steps) | seeds 28-30 (584 goals) | seeds 31-33 (571 goals) |
+|---|---|---|
+| random | 0.5% | 1.4% |
+| greedy, no model | **55.3%** | **55.5%** |
+| L5, learned model | 12.7% | 13.5% |
+| oracle | 100% | 100% |
+
+- McNemar pooled: L5-only successes b = 44, greedy-only c = 533, p < 1e-4, in greedy's favor. The pre-registered win fails.
+- Why L5 fails: in 93% of its failures, it has no track on the goal object at goal time. The tracker only creates tracks for things it has seen move, and most true blocks have never moved yet. With no object, there is no kind and no plan, so L5 falls back to random actions. Greedy just walks into the object.
+- When L5 does have a plan at goal time (133 goals, a post-hoc subset), it beats greedy, 72% vs 56%. So the earlier L5 "win" came from sampling goals among objects it already knew, not from better planning.
+- The lesson: the learner cannot plan with things it has never seen move. Still objects need a representation the planner can use. That is the same gap as L2 (common fate never segments static things).
 
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 

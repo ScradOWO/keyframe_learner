@@ -11,6 +11,7 @@
 //! `l3c [dev|new]` runs L3c, kind curiosity with persistent targets and detours (src/l3c.rs; dev = seeds 1-3, new = 10-15).
 //! `l4 [dev|new]` runs L4, the contextual push-outcome model (src/l4.rs; dev = seeds 1-3, new = 16-21).
 //! `l5 [dev|new]` runs L5, self-set goals with planning on the learned model (src/l5.rs; dev = 1-3, new = 22-27).
+//! `l5fair [dev|new]` re-tests L5 on arm-independent ground-truth goals, paired vs greedy (src/l5fair.rs; dev = 1-3, new = 28-33).
 
 mod env;
 mod l1;
@@ -20,6 +21,7 @@ mod l3b;
 mod l3c;
 mod l4;
 mod l5;
+mod l5fair;
 mod diag3;
 mod pixel;
 
@@ -182,6 +184,9 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l5fair") {
+        return l5fair::main(arg("new"));
     }
     if arg("l5") {
         return l5::main(arg("new"));
