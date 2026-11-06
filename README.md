@@ -416,6 +416,25 @@ Learned P(move) when free / occupied, on new seeds:
 - The hook to the rest of the project: program bits can become a learned prior. A keyframe memory of solved programs would make recurring compositions cheaper, and sleep could compress them into new primitives.
 - Run with `cd arc && cargo run --release -- [train|eval]` (about 3 s).
 
+## ARC-AGI v2 (done): object-centric DSL and a learned prior from solved programs
+
+- The DSL now covers objects (select, keep, remove by 8 criteria, rigid gravity), symmetry and periodic fill, rays, connect, fill enclosed, halo, grid splitting with cell picks and AND/OR/XOR/NOR overlays, fractal tiling and majority downscale. Learned finishers cover per-object recolor (by size, rank, border, holes, shape) and a 3x3 local rule. Background is "0 if present, else the most common color".
+- Search is best-first by prior bits, with a 1.5 s per-task budget, duplicate-state pruning and depth ≤ 3.
+- The prior is bigram counts over primitive families plus variant counts, smoothed (alpha 2). It is the keyframe idea for programs: solved programs make related ones cheaper.
+- Evaluation discipline: primitives were designed on training folds 0-2 only. No evaluation task was opened. Evaluation was run once by the builder and once more for verification, with no changes in between.
+
+| split | coverage | accuracy (2 attempts) | precision | first-found accuracy |
+|---|---|---|---|---|
+| training (400, prior fit on other folds) | 59.0% | **27.0%** | 45.8% | 23.0% |
+| evaluation (400) | 40.5% | **12.0-12.2%** | 29.6% | 10.5% |
+
+- Up from 6.2% / 0.2% (v1). Much of the coverage is padding: the 3x3 local rule fits many tasks it then gets wrong. Coverage without local-rule-only tasks is 12.8% on evaluation.
+- MDL ranking now helps: +1.5 points over first-found on evaluation, and +4 on training.
+- The learned prior does not improve precision. It changes the top guess on only 4 evaluation tasks, because competing consistent programs mostly predict the same output.
+- The learned prior does make search cheaper. On evaluation, nodes to the first consistent program fall from 240 to 120 (geometric mean). At a 1,000-node budget, 114 tasks are covered instead of 103. Solved programs make the next search cheaper, which is the memory claim, but it buys coverage rather than accuracy.
+- For context: published ARC-AGI-1 evaluation numbers for hand-written DSL search range from low single digits to about 20% or more for very large DSLs. This sits in that range, not near the frontier.
+- Runtime: about 2 min for training and about 3.5 min for evaluation, on 6 threads. Time-budget results vary slightly with machine load; node-budget results are exact.
+
 ## Next stages
 
 1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).
