@@ -11,6 +11,8 @@
 //!        Without `eval`: cross-fitted over training folds. With `eval`: library
 //!        built on all 400 training tasks, then evaluation scored once.
 //!
+//! deep [eval]: depth-4 wake, then v3 sleep on its programs (see `deep.rs`).
+//!
 //! Env: ARC_BUDGET_MS (default 1500), ARC_THREADS (default 6), ARC_NO_ORDER=1
 //! skips the learned-order search, ARC_LIST=1 lists unsolved non-dev training ids,
 //! ARC_BG_MOST=1 switches background to "always most common" for comparison.
@@ -19,6 +21,7 @@ use arc::dsl::{Op, attempts, mdl_order, prior_order, search_prior, Budget, Prior
 use arc::{load_dir, print_stats, Task};
 use std::path::PathBuf;
 
+mod deep;
 mod sleep;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -162,8 +165,11 @@ fn main() {
     if split == "sleep" {
         return sleep::main(std::env::args().nth(2).as_deref() == Some("eval"));
     }
+    if split == "deep" {
+        return deep::main(std::env::args().nth(2).as_deref() == Some("eval"));
+    }
     if split != "train" && split != "eval" {
-        eprintln!("usage: arc [train|eval|sleep [eval]]");
+        eprintln!("usage: arc [train|eval|sleep [eval]|deep [eval]]");
         std::process::exit(2);
     }
     if std::env::var("ARC_BG_MOST").is_ok() {

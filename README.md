@@ -672,6 +672,15 @@ Learned P(move) when free / occupied, on new seeds:
 - The lesson: compression into a library can only pay once wake solves longer, more varied programs, through deeper search or a richer DSL. The MDL gate did its job here by refusing abstractions that don't pay.
 - Run with `cd arc && cargo run --release -- sleep [eval]` (about 12 min for training and 8 min for evaluation, on 8 threads).
 
+## ARC-AGI v4 (done, negative): deeper search does not make programs longer
+
+- This tests v3's prediction that library learning will pay once wake solves longer programs. Settings: depth 4, a 300k-node budget (about 5 s per task), learned-prior order, cross-fitted on training. The success criteria were stated before the single evaluation run.
+- Training: +2 tasks over v2. The fewest-bits correct program lengths (chain ops 0/1/2/3/4) are 22/72/10/8/0. A correct depth-4 program exists on only 6 tasks, and a shorter one wins every time. No 2-3-op chain occurs in 3 or more solved programs.
+- Sleep accepts 0 primitives in every fold, so the library arm was skipped (as pre-specified).
+- Evaluation, once: depth 4 scores 12.5% at both 300k nodes and 5 s; v2 at depth 3 scores 12.5-12.8%. No gain.
+- Interpretation: the bottleneck is the DSL's coverage of tasks, not search depth or budget. Unsolved tasks need missing primitives, not longer compositions. The prediction's premise was not reached, so this weakens it without refuting it. About half the searches stop at max_found = 100; raising that cap was not tested.
+- Run with `cd arc && cargo run --release -- deep [eval]` (`ARC_DEEP_NODES`, `ARC_DEEP_MS`).
+
 ## Next stages
 
 1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).

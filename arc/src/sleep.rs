@@ -13,17 +13,17 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const ROUNDS: usize = 3;
-const MAX_NEW: usize = 8;
+pub(crate) const MAX_NEW: usize = 8;
 const NB: [usize; 3] = [300, 1000, 3000];
 /// Safety cap for node-budget runs; a task that hits it is counted and reported.
 const NODE_RUN_CAP_S: u64 = 30;
 
-struct Cfg {
-    prior: Prior,
-    ops: Vec<Op>,
+pub(crate) struct Cfg {
+    pub(crate) prior: Prior,
+    pub(crate) ops: Vec<Op>,
 }
 
-fn cfg(lib: &Library, progs: &[Program]) -> Cfg {
+pub(crate) fn cfg(lib: &Library, progs: &[Program]) -> Cfg {
     let rw: Vec<Program> = progs.iter().map(|p| lib.rewrite(p)).collect();
     let prior = Prior::fit_lib(&rw.iter().collect::<Vec<_>>(), ALPHA, &lib.vars());
     let ops = all_ops().into_iter().chain(lib.all_instances()).collect();
@@ -82,7 +82,7 @@ fn rec(t: &Task, (n, tm): &(Res, Res), prior: &Prior) -> Rec {
 }
 
 /// Pool correct programs (flattened, fewest bits) into `best`.
-fn wake(t: &Task, rs: &[&Res], best: &mut Option<Program>) {
+pub(crate) fn wake(t: &Task, rs: &[&Res], best: &mut Option<Program>) {
     for r in rs {
         for p in &r.found {
             if t.test.iter().all(|(x, y)| p.run(x).as_ref() == Some(y)) {
