@@ -29,7 +29,7 @@ use crate::stats;
 use keyframe::model::Rng;
 
 const EPISODES: usize = 25; // L3 phase per policy: 25 x 200 = 5,000 steps in fresh worlds
-const EPS: f32 = 0.2; // random-action probability of the curious policy (unsticks greedy navigation)
+pub(crate) const EPS: f32 = 0.2; // random-action probability of the curious policy (unsticks greedy navigation)
 const SAL: f32 = 0.3; // saliency: distance of a patch's mean color to the median patch color, brightness-normalized units
 const MAX_THING: usize = 6; // blobs larger than this many patches are not things
 
@@ -70,6 +70,13 @@ pub fn act(b: &Belief, r: &mut Rng) -> usize {
     let q = *t.foot.iter().min_by_key(|&&p| dist(b.me, p)).unwrap();
     let (dx, dy) = ((q % NP) as isize - (b.me % NP) as isize, (q / NP) as isize - (b.me / NP) as isize);
     if dx.abs() >= dy.abs() { if dx > 0 { 3 } else { 2 } } else if dy > 0 { 1 } else { 0 }
+}
+
+/// Diagnostic mirror of the greedy branch of `act`: (action, nearest footprint patch of `t`). Not used by the policy.
+pub(crate) fn act_greedy_q(me: usize, t: &Thing) -> (usize, usize) {
+    let q = *t.foot.iter().min_by_key(|&&p| dist(me, p)).unwrap();
+    let (dx, dy) = ((q % NP) as isize - (me % NP) as isize, (q / NP) as isize - (me / NP) as isize);
+    (if dx.abs() >= dy.abs() { if dx > 0 { 3 } else { 2 } } else if dy > 0 { 1 } else { 0 }, q)
 }
 
 /// Small 4-connected blobs of salient patches in a frame.
@@ -123,7 +130,7 @@ pub fn blobs(frame: &[f32]) -> Vec<Vec<usize>> {
 }
 
 /// Builds the policy's view: live tracks with their contact counts, then untracked blobs with theirs.
-fn belief(me: usize, tr: &Tracker, blobs: &[Vec<usize>], touch: &[(usize, usize)]) -> Belief {
+pub(crate) fn belief(me: usize, tr: &Tracker, blobs: &[Vec<usize>], touch: &[(usize, usize)]) -> Belief {
     let mut foot = vec![Vec::new(); tr.tracks.len()];
     (0..NP * NP).for_each(|p| if let Some(k) = tr.labels[p] { foot[k].push(p) });
     let tracks = tr.tracks.iter().zip(foot).filter(|(t, f)| !t.dead && t.missed <= CARRY_N && !f.is_empty()).map(|(t, f)| Thing { foot: f, n: t.contact, k: t.contact_moved });
@@ -158,7 +165,7 @@ pub fn aim(me: usize, a: usize) -> Option<usize> {
     (ax >= 0 && ay >= 0 && ax < NP as isize && ay < NP as isize).then(|| ay as usize * NP + ax as usize)
 }
 
-fn argmax(v: &[f32]) -> usize {
+pub(crate) fn argmax(v: &[f32]) -> usize {
     (0..v.len()).fold(0, |b, p| if v[p] > v[b] { p } else { b })
 }
 

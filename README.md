@@ -336,6 +336,23 @@ L3 tests a curious policy: drive toward the least-known object and touch it (con
 - Directed contact alone (pre-registered here) lets random find pushable in 2/3 and 1/3 seeds, against 0/3 with 8-neighbour contact. The feature mattered more than the policy.
 - Takeaway after L3 and L3b: two curiosity policies, each pre-registered, gave no gain over random for discovering kinds. The bottleneck looks like navigation and kind memory, not the curiosity signal. The next agent step should start with diagnosis (where curious agents stall, and why kinds over-split) before any new policy.
 
+## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
+
+- The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).
+- Evaluation grids are larger. The longer side is over 15 in 32.7% of evaluation grids, against 19.4% of training grids.
+- The baseline is program search over a small hand-written DSL: geometry, color remap, upscale, tile, crop to bbox, largest/smallest object, and gravity. It chains up to 3 primitives. A program must reproduce every train pair exactly. Among consistent programs, the one with the fewest bits (MDL) wins. There are 2 attempts per test input. The DSL was designed without looking at evaluation tasks.
+
+| | training | evaluation |
+|---|---|---|
+| coverage (some program fits all train pairs) | 7.0% | 0.8% |
+| accuracy | **6.2%** (25) | **0.2%** (1) |
+| MDL vs first-found program | same | same |
+
+- This is a floor, not a result. Few tasks have competing consistent programs, so MDL ranking has nothing to choose between yet.
+- The bottleneck is coverage. The DSL needs object-level maps, per-object recoloring, symmetry completion and non-zero backgrounds.
+- The hook to the rest of the project: program bits can become a learned prior. A keyframe memory of solved programs would make recurring compositions cheaper, and sleep could compress them into new primitives.
+- Run with `cd arc && cargo run --release -- [train|eval]` (about 3 s).
+
 ## Next stages
 
 1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).

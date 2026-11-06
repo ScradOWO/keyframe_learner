@@ -14,6 +14,7 @@ mod l1;
 mod l2;
 mod l3;
 mod l3b;
+mod diag3;
 mod pixel;
 
 use env::{Env, OBS, W};
@@ -175,6 +176,9 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("diag3") {
+        return diag3::main(&seeds);
     }
     if arg("l3b") {
         // `fresh7`: seeds 7-9, the L3b confirmation set (seeds 1-6 have been looked at).

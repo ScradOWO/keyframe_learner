@@ -1,0 +1,10 @@
+[package]
+name = "arc"
+version = "0.1.0"
+edition = "2021"
+
+# Standalone: not part of the parent keyframe crate.
+[workspace]
+
+[dependencies]
+serde_json = "1"

@@ -3,3 +3,4 @@
 # Large downloaded data; re-fetch with scripts/fetch_fonts.py and the dataset URLs in README.md.
 /datasets
 /fonts
+/arc/target
