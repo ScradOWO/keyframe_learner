@@ -1,0 +1,236 @@
+# keyframe
+
+A self-growing learner whose memory works like a video codec. Concepts are stored as keyframes and experiences as deltas against them. It grows on surprise, consolidates in sleep, and grades itself in bits.
+
+## Data
+
+- Fonts come from the system fonts plus 299 open-licensed Fontsource families: sans, serif, display, handwriting and mono. Fetch them with `python3 -I scripts/fetch_fonts.py`, which writes to `fonts/` (58 MB). That gives 244 font groups: 122 train, 61 val, 61 exam. Stages 1-7 used only the 12 system groups, so their numbers are not comparable with stage 8 onward.
+- Audio is espeak-ng: 8 accents x 38 speakers, with whole speakers held out.
+- Benchmark downloads go in `datasets/`, which is not in git. Sources:
+  - EMNIST: `https://biometrics.nist.gov/cs_links/EMNIST/gzip.zip` (562 MB) into `datasets/emnist/`.
+  - Speech Commands v2: `http://download.tensorflow.org/data/speech_commands_v0.02.tar.gz` (2.4 GB) into `datasets/speech_commands/`.
+  - ARC-AGI: `https://github.com/fchollet/ARC-AGI/archive/refs/heads/master.zip` into `datasets/arc/`.
+
+## Run
+
+The build needs `nvcc` on PATH for candle's CUDA kernels. `.cargo/config.toml` sets `CUDA_ROOT` and the compute capability. In fish, run `fish_add_path /opt/cuda/bin`; zsh and bash login shells pick it up from `/etc/profile.d/cuda.sh`.
+
+```
+cargo test --release
+cargo run --release -- [enc] (N | val | sweep)   # see src/main.rs header
+```
+
+## Stage 1 (done): Grade 0
+
+Letters are taught first, then digits. Glyphs are rendered from the system fonts. Exams use font families the model never saw in training.
+
+- Expansion: fixed random sparse projection to 8192 units, top 256 kept (fruit fly mushroom body).
+- Memory: keyframes store per-unit firing probability. If an input is close and its label matches, it updates a keyframe (a P-frame). If it is far or its label is wrong, it spawns a new keyframe (an I-frame).
+- Rate: the bits needed to code each input against its nearest keyframe.
+- Baseline: an MLP (784-256-36) trained by backprop, 15 epochs per grade, no replay.
+
+| Exam (unseen fonts) | Keyframe after letters | Keyframe after digits | MLP after letters | MLP after digits |
+|---|---|---|---|---|
+| letters | 91.2% | 85.8% | 87.1% | 15.6% |
+| digits | n/a | 94.5% | n/a | 93.3% |
+
+Bits per item fell from 1450 to 854 during letters (raw cost: 1638). The MLP lost almost all of its letters. Most of the keyframe model's letter drop is look-alikes rather than forgetting: O->0, G->6, S->5, B->8 and Q->0 account for about 135 of the roughly 158 extra errors.
+
+## Stage 2 (done): audio and picture-to-sound matching
+
+espeak-ng speaks every symbol in 8 accents and 38 speakers. Each clip becomes a 32x24 log-mel image, and the audio model runs its own expansion and keyframes. Exams hold out 10 whole speakers.
+
+| Exam (unseen speakers) | Keyframe after letters | Keyframe after digits | MLP after letters | MLP after digits |
+|---|---|---|---|---|
+| audio letters | 88.6% | 86.4% | 89.9% | 7.4% |
+| audio digits | n/a | 96.0% | n/a | 98.4% |
+
+Picture-to-sound matching works like this. Take an unseen-font picture and pick its sound from one unseen-speaker clip per known symbol. The model gets it right 80.7% of the time with 26 choices, and 79.0% with 36. Chance is 3.8% and 2.8%.
+
+Audio confusions are sound-alikes such as G/D, M/N, A/E and Z/V.
+
+## Stage 3 (done): MDL sleep
+
+Run it with `cargo run --release -- 3` (3 seeds, about 2.5 minutes).
+
+- Every input is kept as its sparse code in a replay buffer, the hippocampus in this design.
+- The exact description length is model bits plus data bits. Model bits cost about 19 bits per stored unit. Data bits are the Bernoulli code of every replayed input against its best keyframe, plus a label correction when that keyframe is wrong.
+- Sleep merges same-label keyframes greedily, wherever the merge lowers bits. It then re-fits each keyframe to the inputs it codes, twice. It recomputes the exact bits, and rolls everything back if they did not fall.
+- Recognition and coding use the keyframe that codes the input in the fewest bits, not the one with the highest cosine. Cosine let sharp one-example keyframes steal inputs from consolidated ones.
+- Coding probabilities are smoothed toward the base rate by one pseudo-input, as in adaptive arithmetic coders. Without this, a keyframe built from one example is overconfident, and new knowledge only became usable after sleep (digits 38.9% before sleep).
+
+End state after both grades, mean of 3 seeds:
+
+| Exam (unseen) | Stage 2 (cosine, no real sleep) | Stage 3 (bits, MDL sleep) | MLP |
+|---|---|---|---|
+| image letters | 86.1% | 84.5% | 12.9% |
+| image digits | 93.2% | 90.6% | 93.7% |
+| audio letters | 86.4% | 79.5% | 8.9% |
+| audio digits | 96.0% | 94.6% | 98.3% |
+| picture to sound | 79.0% | 71.6% | n/a |
+| keyframes (image / audio) | 797 / 963 | 98 / 56 | n/a |
+
+Memory shrinks by 8-17x, and accuracy drops by 1.4-7 points. That is a rate-distortion trade-off, and `q_bits` is its lambda. Seeds vary by 2 points or less on every metric.
+
+Letters still lose 6-10 points when digits arrive. Nothing is overwritten. Instead, new digit keyframes win the competition for look-alikes (G->6, U->0, D->0).
+
+Caveat: every setting was chosen by watching the exam sets. The next stage needs a validation split carved from the training fonts and speakers, so that tuning stops leaking into the exams.
+
+## Stage 4 (done): honest numbers and real baselines
+
+- Splits are by whole group (font family or speaker): train, val (tuning only), exam (reporting only). `cargo run --release -- sweep` tunes on val, training on train. `cargo run --release -- 3` reports exam results, training on train plus val.
+- There were two sweep rounds (27 configs, then 12), each with 2 seeds. The val score barely moves (90.9-93.9%). The chosen setting is interior: `prior_strength` 1, `vigilance` 0.65, `q_bits` 12. More compression (higher `q_bits`, up to 12) gave both fewer keyframes and better accuracy.
+- Baselines see the same lessons in the same order: class mean (NCM) on raw input; NCM on the same sparse code; 1-NN over every raw training input; and 1-NN on a random subset the size of the keyframe memory.
+
+End state after both grades, mean of 3 seeds, exams on unseen fonts and speakers:
+
+| Exam | Keyframe | NCM raw | NCM sparse code | 1-NN raw (all inputs) | 1-NN, keyframe budget | MLP |
+|---|---|---|---|---|---|---|
+| image letters | 83.6 | 80.5 | 79.6 | **93.2** | 54.2 | 12.9 |
+| image digits | 91.6 | 92.0 | 89.4 | **97.5** | 51.0 | 93.7 |
+| audio letters | 80.1 | 78.7 | 78.0 | **90.7** | 36.0 | 9.0 |
+| audio digits | 92.1 | 89.5 | 90.8 | **97.4** | 56.5 | 98.3 |
+| stored prototypes or inputs (image / audio) | 91 / 47 | 36 / 36 | 36 / 36 | 4140 / 8064 | 91 / 47 | n/a |
+
+What this says:
+
+- The "never forgets" result comes from being non-parametric, not from this design. NCM and 1-NN don't forget either. Only the backprop MLP does.
+- The keyframe model sits on a rate-accuracy curve. It beats class means by about 2 points with 1.3-2.5x more prototypes. It crushes 1-NN at the same memory budget, but loses to 1-NN with unlimited memory by about 8 points.
+- The curve is capped by the representation. Raw pixels, log-mel features and a fixed random expansion decide what "similar" means. The fly expansion does not help here: NCM on the sparse code is no better than NCM on raw input.
+- A literature check found every piece has prior work: FlyHash and FlyModel, Fuzzy ARTMAP (vigilance, grow on mismatch), Bernoulli naive Bayes (fewest-bits classifier), and Krimp/SLIM-style MDL merging. The combination may be new, especially sleep gated by exact total MDL with rollback. That would need a deeper search before any claim.
+
+## Stage 5 (done): learned encoder (GPU)
+
+- Each modality gets its own small CNN (3 conv layers, then a 128-d unit vector), in candle on CUDA. It is trained with a supervised contrastive loss (SupCon) on augmented views. Images get shift, scale, rotation and stroke thickening or thinning. Audio gets tempo, pitch shift, gain and masking. Training is 1500 steps, about 20 s per encoder.
+- The encoder trains on grade-0 letters only, then freezes. Digits are a pure transfer test: the encoder never sees one.
+- The keyframe memory and every baseline then run on the embeddings. Nothing was re-tuned. The val split was near its ceiling (97-99%), so a sweep could not separate settings, and the stage-4 config was kept. The exam was run once: `cargo run --release -- enc 3`.
+
+End state, exams on unseen fonts and speakers, mean of 3 seeds:
+
+| Exam | Keyframe, raw (stage 4) | **Keyframe, encoder** | NCM on embedding | 1-NN on embedding | 1-NN raw (stage 4 target) |
+|---|---|---|---|---|---|
+| image letters | 83.6 | **96.5** | 96.6 | 96.1 | 93.2 |
+| image digits (never seen by encoder) | 91.6 | **93.5** | 90.5 | 95.6 | 97.5 |
+| audio letters | 80.1 | **95.8** | 96.3 | 96.3 | 90.7 |
+| audio digits (never seen by encoder) | 92.1 | **96.9** | 89.8 | 96.7 | 97.4 |
+| picture to sound | 71.1 | **93.6** | n/a | n/a | n/a |
+| stored prototypes or inputs (image / audio) | 91 / 47 | **36 / 39** | 36 / 36 | 4140 / 8064 | 4140 / 8064 |
+
+- The target was raw 1-NN. The keyframe model now beats it on average (95.7 vs 94.7) using about 1 keyframe per symbol, against 4,000-8,000 stored inputs. It does not win everywhere. Image digits are 4 points short, and audio digits are within 0.5.
+- On new symbols, sleep now helps: image digits go from 88.5 to 93.5 and audio digits from 89.6 to 96.9, against NCM's 90.5 and 89.8. Merging into compact keyframes generalizes better than plain class means.
+- The top remaining image error is 0 -> O (47 of the errors). That is often genuinely ambiguous across fonts.
+- Even the MLP forgets less on good features (34% of letters retained, against 13% on raw), but it still forgets.
+- Caveat: the encoder is trained with labels (supervised contrastive), and the labels come from the teacher. A fully self-supervised encoder (SimCLR-style, no labels) is the stricter test.
+
+## Stage 6 (done): self-supervised encoder, no labels
+
+- SimCLR (NT-Xent): the only positive is the other augmented view of the same sample. In code, this is the same contrastive loss with every sample as its own class. Labels never reach the encoder. The memory still gets the teacher's labels.
+- Val chose no projection head over a head: 93.7 vs 89.1. That is also the same architecture as SupCon. The exam was run once: `cargo run --release -- enc ssl nohead 3`.
+
+End state, exams on unseen fonts and speakers, mean of 3 seeds:
+
+| Exam | Raw input | **SimCLR (no labels)** | SupCon (teacher labels) | 1-NN raw |
+|---|---|---|---|---|
+| image letters | 83.6 | 87.0 | 96.5 | 93.2 |
+| image digits | 91.6 | 93.8 | 93.5 | 97.5 |
+| audio letters | 80.1 | 78.4 | 95.8 | 90.7 |
+| audio digits | 92.1 | 85.2 | 96.9 | 97.4 |
+| picture to sound | 71.1 | 72.0 | 93.6 | n/a |
+| keyframes (image / audio) | 91 / 47 | 68 / 149 | 36 / 39 | n/a |
+
+- Without labels, the encoder learns only what the augmentations teach. It learns robustness to shift, scale, stroke and tempo, but not "Cantarell's A is Fira's A" or "this speaker's B is that speaker's B". Images gain a little over raw. Audio gets worse than raw.
+- Teacher labels are what bind different fonts and speakers into one concept. That supports the design: the teacher is essential, not optional.
+- The val split misled. It showed about 98% for SimCLR images, but the exam gave 87%. With only 3 font families, val fonts sit too close to train fonts. Val can still rank coarse choices, but its absolute numbers do not transfer.
+
+## Stage 7 (done): co-occurrence learning (no symbol names)
+
+- The world shows a picture and a sound of the same symbol together. The learner never sees which symbol: labels are used only by the world to build each pair. The two encoders train jointly with a symmetric cross-modal InfoNCE loss (CLIP). Each picture must pick out its own sound in a batch of 128, and each sound its picture. Both sides are augmented. The encoders train on letters only, then freeze.
+- Font and speaker are independent across the two senses, so the only thing a pair shares is the symbol. The loss pushes the embeddings to encode exactly that.
+- The exam was run once: `cargo run --release -- enc cooc 3`.
+
+End state, exams on unseen fonts and speakers, mean of 3 seeds:
+
+| Exam | Raw | SimCLR (nothing) | **Co-occurrence** | SupCon (names) |
+|---|---|---|---|---|
+| image letters | 83.6 | 87.0 | **87.3** | 96.5 |
+| image digits | 91.6 | 93.8 | **86.3** | 93.5 |
+| audio letters | 80.1 | 78.4 | **94.1** | 95.8 |
+| audio digits | 92.1 | 85.2 | **94.5** | 96.9 |
+| picture to sound | 71.1 | 72.0 | **83.7** | 93.6 |
+| keyframes (image / audio) | 91 / 47 | 68 / 149 | **41 / 41** | 36 / 39 |
+
+- Hearing nearly matches being told names: audio letters reach 94.1 against 95.8 with names. Seeing barely improves over no supervision at all (87.3 against 87.0), and image digits get worse.
+- Picture to sound improves a lot, from 72.0 to 83.7, with no names involved.
+- The image failure has a visible cause: hubness. Many unseen-font pictures (T, W, Q, C, V, 4, 6) are recognized as "7". One keyframe sits near the middle of the image embedding space and attracts inputs it should not. Sleep made image digits slightly worse (88.2 to 86.3).
+- Seeds vary more than before: image digits range from 83.5 to 91.8.
+- Val showed 97-99% again. With 3 font families, the val split cannot predict image exam scores.
+
+## Stage 8 (done): 20x more fonts and a val split that means something
+
+- With 12 font groups, val had 3 families and overestimated image accuracy by about 10 points. With 244 groups, val has 61 families.
+- Hubness fix (centering on the grade-0 training mean): rejected on val. It changed nothing beyond 0.4 points and added keyframes. The "everything -> 7" hub from stage 7 was an artifact of training on 6 fonts.
+- The exam was run once per configuration, 3 seeds each.
+
+End state on the new exam: 61 unseen font families, including handwriting and display, and 10 unseen speakers:
+
+| Exam | Keyframe, raw | **Keyframe, co-occurrence** | Keyframe, SupCon (names) | 1-NN raw | 1-NN on SupCon embedding |
+|---|---|---|---|---|---|
+| image letters | 71.2 | **82.8** | 83.6 | 80.5 | 87.9 |
+| image digits (encoder never saw) | 74.2 | **81.2** | 84.7 | 84.7 | 88.9 |
+| audio letters | 79.6 | **93.7** | 95.5 | 90.8 | 96.1 |
+| audio digits (encoder never saw) | 92.2 | **95.3** | 96.8 | 97.6 | 97.0 |
+| picture to sound | 60.0 | **78.7** | 82.0 | n/a | n/a |
+| keyframes (image / audio) | 893 / 47 | **244 / 41** | 116 / 39 | all inputs | all inputs |
+
+- The exam is much harder: raw image accuracy fell from 83.6 to 71.2, because handwriting and display fonts are far from print.
+- Co-occurrence with no names is now within 0.8-3.5 points of SupCon with names. On 12 fonts the gap was 9 points. Most of that gap was data starvation, not the missing names.
+- The keyframe memory trails 1-NN on the same embedding by about 4 points on images, while storing about 1 keyframe per 20-50 inputs. On audio the two are within 0.6.
+- The MLP still forgets everything it learned before digits: 10-19% on letters.
+
+## Stage 9 (done): few names
+
+- The learner is told the names of only k training samples per symbol, per modality. Memory and baselines learn from those k alone. The encoder learns co-occurrence on everything, plus a SupCon term on the k named samples (weight 1, fixed in advance, so there was no tuning). `nonameloss` drops that term. Command: `cargo run --release -- enc cooc names=K 3`.
+
+End state, exams on unseen fonts and speakers, mean of 3 seeds:
+
+| Names per symbol | Encoder name loss | img letters | img digits | audio letters | audio digits | picture to sound | keyframes (img / aud) |
+|---|---|---|---|---|---|---|---|
+| 1 | yes | 67.2 | 65.1 | 88.0 | 77.4 | 59.1 | 36 / 36 |
+| 1 | no | 72.3 | 62.5 | 91.2 | 75.7 | 63.6 | 36 / 36 |
+| 5 | yes | 81.2 | 82.7 | 94.8 | 93.2 | 78.5 | 37 / 36 |
+| 5 | no | 81.8 | 79.5 | 93.6 | 89.7 | 77.3 | 46 / 36 |
+| 20 | yes | **82.8** | **83.6** | **94.4** | **96.1** | **80.3** | 39 / 37 |
+| 20 | no | 81.8 | 81.7 | 94.0 | 94.2 | 78.1 | 63 / 37 |
+| all (SupCon, stage 8) | n/a | 83.6 | 84.7 | 95.5 | 96.8 | 82.0 | 116 / 39 |
+
+- 20 named examples per symbol (520 named letters) comes within 0.8-1.7 points of naming everything. 5 names is already within 1-4 points.
+- With 1 name per symbol, sounds still reach 88-91% on letters, but pictures drop to 65-72%. One font cannot stand for 61 unseen families.
+- The encoder name loss helps from k=5 up, by 1-2 points (up to 3 on digits). At k=1 it hurts letters, likely by overfitting to 26 samples. Differences under about 3 points are within seed spread.
+- Sanity check: at k=1, NCM and 1-NN give identical scores, as they must with one example per class.
+
+## Agent A (done): curiosity in a grid world (`agent/`)
+
+- A 15x15 grid with rooms and 147 reachable cells. It has a "noisy TV" region of 16 cells whose colors re-randomize every step, and a switch that toggles a lamp in another room. The agent sees a 5x5 egocentric one-hot view and has 4 actions.
+- The world model is the keyframe memory, with input [view_t, view_t+1] and label = action. `learn` returns surprise in bits. Sleep runs every 1000 steps, or early once keyframes exceed 300. The held-out world-model metric uses the non-mutating `Model::surprise`.
+- Four rewards share one tabular Q-learner (alpha 0.2, gamma 0.9, epsilon 0.1). The rewards are random, count-based, raw surprise, and learning progress (the drop in surprise in a cell). There are 10k steps per run, and 3 seeds take about 40 s in total. Run with `cd agent && cargo run --release -- [centered] [fresh]`.
+- In the pre-registered run, random beat every curious agent. With Q initialized at 0 and always-positive rewards, tried actions always look better than untried ones, so the learners stall.
+- Centering the reward (subtracting its running mean) was added post hoc. It was confirmed on fresh seeds 4-6, which were never looked at:
+
+| reward | coverage@500 | coverage@10k | time near noisy TV | TV share of new keyframes |
+|---|---|---|---|---|
+| random | 0.47 | 1.00 | 9.6% | 18% |
+| count | 0.30 | 0.99 | 10.7% | 22% |
+| raw surprise | 0.21 | 0.78 | **34.0%** | 43% |
+| learning progress | 0.24 | 0.74 [0.30-0.97] | **1.1%** | 3% |
+
+- The noisy-TV result replicates: raw surprise gets hooked on unpredictable noise, and compression progress ignores it. This is the classic prediction, and it holds with keyframe memory as the world model.
+- Coverage does not improve. Learning progress ties count-based at best, and one fresh seed got stuck (0.30). Random still learns the best world model, because it sees the most varied transitions. In a 147-cell world, random walking is hard to beat. The next step is a bigger world, plus a planner instead of tabular Q.
+
+## Next stages
+
+1. Close the 4-point image gap to 1-NN within keyframe memory. Try more keyframes per symbol for diverse styles (a per-modality `q_bits`, tuned on val), or k-nearest-keyframe voting.
+2. Continual encoder learning: re-encode memory during sleep, so keyframes don't go stale.
+3. A matched-prototype ablation: per-class k-means with the same K versus MDL sleep.
+4. A teacher loop. Scripted first. Then Opus writes the syllabus, Haiku makes open-ended lessons, and code grades fixed-label lessons. Curiosity picks the next lesson.
+5. A shared concept layer: 7, ७ and "seven" in several languages bind to one concept.
+6. Fast and slow memory tiers (Nested Learning), recursive "thinking" passes (TRM), and an outer self-improvement loop on val.

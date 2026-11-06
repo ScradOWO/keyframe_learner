@@ -1,0 +1,12 @@
+[package]
+name = "agent"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+keyframe = { path = ".." }
+
+[profile.release]
+debug = false
+lto = "thin"
+codegen-units = 1
