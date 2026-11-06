@@ -556,6 +556,24 @@ Learned P(move) when free / occupied, on new seeds:
 - Goal success rises 6-8 points, against greedy's 12-13.5%, but it is still far from the oracle (100%). Remaining failures shift to the object and occupancy estimate ("no plan"), distractor interference and failed predictions.
 - B's "own segment" (a block holds ≥75% of a segment's object pixels) and its purity measure are the builder's own definitions.
 
+## Agent L6 (done): words for things, where the two halves meet (`agent/src/l6.rs`)
+
+- A scripted teacher (it uses ground truth, which is its job) sometimes says a word while the agent attends to or contacts an object: "box" (block), "bug" (distractor), "rock" (static), "me" (the body moving). The words are spoken by espeak-ng in many voices; 72 voices are held out. With probability ε the teacher says the wrong word.
+- The agent recognizes words with the keyframe sound memory (word IDs only). It binds words to its OWN behavior kinds by co-occurrence: meaning = argmax PMI. Then it follows spoken instructions under the fair goal protocol: "box" means push a box to the target, "me" means walk there.
+- Win rule fixed in advance: spoken instructions within 5 points of being given the kind directly, AND beat a random-kind baseline (McNemar p < 0.05), on both never-seen sets (seeds 55-60). Each was run once.
+
+| goal success | seeds 55-57 | seeds 58-60 |
+|---|---|---|
+| spoken word (ε = 0 / 0.1) | 55.4 / 55.4% | 55.3 / 55.0% |
+| kind given directly | 55.4% | 54.3% |
+| random kind | 6.1% | 7.1% |
+
+- The pre-registered win is met. Word recognition on held-out voices is 99.8-100%.
+- Learning curve, the fraction of the 4 words bound to the right kind: 0.25-0.50 after 5 utterances, 0.58-0.83 after 20, 0.92 after 80, and 1.00 by the end. The agent is never told what a word means. 10% teacher noise changed nothing.
+- The honest split: "me" goals succeed 97.7%, but "box" goals only 10.7-13.1%, even when the kind is given directly (10.7-11.1%). Understanding the word is solved. Acting on the right object is not. On box goals it picks a ghost track about 35% of the time and a rock about 25%, because unmoved boxes and rocks are both just "still things" to it.
+- Shortcuts: espeak synthesis and the mel bank are copied from the parent's private audio code. Grounding counts use the teacher's word ID during teaching; recognition is tested at instruction time only.
+- The next limit is telling apart still things it has not pushed yet. That needs trying (L5c's optimism) inside instruction following, or appearance-based kind evidence.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).

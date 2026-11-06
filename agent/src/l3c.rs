@@ -182,7 +182,26 @@ pub(crate) fn episode(mut w: World, pol: usize, cont: &mut Contingency, r: &mut 
 /// `episode` on a borrowed world. Also returns the learner's end state: (tracker, trace, last frame, actions taken).
 /// L5 (src/l5.rs) continues from that state; the actions let it rebuild the world by replay (`Rng` is not `Clone`).
 #[allow(clippy::type_complexity)]
-pub(crate) fn episode_in<W: crate::l5::Arena>(w: &mut W, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, mut cx: Option<&mut crate::l4::Ctx>) -> (Tracker, Vec<f32>, Vec<f32>, Vec<usize>) {
+pub(crate) fn episode_in<W: crate::l5::Arena>(w: &mut W, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, cx: Option<&mut crate::l4::Ctx>) -> (Tracker, Vec<f32>, Vec<f32>, Vec<usize>) {
+    episode_hook(w, pol, cont, r, km, m, cx, None)
+}
+
+/// One step of an episode as an observer sees it (L6 teacher and attention, src/l6.rs): learner state before
+/// (`me`, `pre_labels`, `blobs`) and after (`tr`, `km`) the step, plus ground truth `t0` / `t1` for the teacher.
+pub(crate) struct Hook<'a> {
+    pub me: usize,
+    pub a: usize,
+    pub pre_labels: &'a [Option<usize>],
+    pub blobs: &'a [Vec<usize>],
+    pub tr: &'a Tracker,
+    pub km: &'a Kinds,
+    pub t0: &'a Truth,
+    pub t1: &'a Truth,
+}
+
+/// `episode_in`, calling `hook` after every step. The hook only observes: with or without it, the episode is the same.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(crate) fn episode_hook<W: crate::l5::Arena>(w: &mut W, pol: usize, cont: &mut Contingency, r: &mut Rng, km: &mut Kinds, m: &mut M, mut cx: Option<&mut crate::l4::Ctx>, mut hook: Option<&mut dyn FnMut(&Hook)>) -> (Tracker, Vec<f32>, Vec<f32>, Vec<usize>) {
     let (mut prev, mut trace, mut tr) = (w.frame(), vec![0f32; NP * NP], Tracker::new());
     let mut acts = Vec::with_capacity(l1::EP_LEN);
     let (mut cur, mut bumped, mut last) = (None::<Target>, vec![false; NP * NP], None::<(usize, usize)>);
@@ -250,12 +269,16 @@ pub(crate) fn episode_in<W: crate::l5::Arena>(w: &mut W, pol: usize, cont: &mut 
         }
         let before: Vec<(usize, usize)> = of.iter().map(|&(i, _)| (tr.tracks[i].contact, tr.tracks[i].contact_moved)).collect();
         let t1 = w.truth();
+        let pre_labels = hook.is_some().then(|| tr.labels.clone());
         tr.step(&vis, &new_trace, me, &next, &patch_owners(&t1), &l2::homes(&t1));
         if pol > 0 {
             km.learn(&of, &before, &tr.tracks);
         }
         if let (Some(c), Some(p)) = (cx.as_deref_mut(), pre.as_ref()) {
             c.post(p, me, a, &vis, &mut tr, &of, &still, &own0, &t0);
+        }
+        if let (Some(h), Some(pl)) = (hook.as_deref_mut(), pre_labels.as_ref()) {
+            h(&Hook { me, a, pre_labels: pl, blobs: &bl, tr: &tr, km: &*km, t0: &t0, t1: &t1 });
         }
         // ---- scoring (ground truth) ----
         let sc = &mut m.sc;

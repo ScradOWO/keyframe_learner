@@ -14,6 +14,7 @@
 //! `l5fair [dev|new]` re-tests L5 on arm-independent ground-truth goals, paired vs greedy (src/l5fair.rs; dev = 1-3, new = 28-33).
 //! `percept [dev|new]` measures perception v2 (src/percept.rs; dev = 1-3, new = 46-48); `l5c subpixel v2 [new]` runs L5c vs L5c + v2 (new = 49-54).
 //! `l5c [dev|new]` adds L5c, still blobs as unknown-kind objects with an optimistic push model (src/l5c.rs; dev = 1-3, new = 34-39).
+//! `l6 [dev|new]` runs L6, words for things: a teacher speaks, the agent grounds words in its own kinds and follows spoken instructions (src/l6.rs; dev = 1-3, new = 55-60).
 
 mod env;
 mod l1;
@@ -25,6 +26,7 @@ mod l4;
 mod l5;
 mod l5fair;
 mod l5c;
+mod l6;
 mod diag3;
 mod percept;
 mod pixel;
@@ -188,6 +190,9 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l6") {
+        return l6::main(arg("new"));
     }
     if arg("l5c") {
         return l5c::main(arg("new"), arg("subpixel"), arg("v2"));

@@ -77,6 +77,14 @@ impl Kinds {
         }
     }
 
+    /// `assign` without founding: the kind the track would join now, None if it is too young or would found one.
+    pub fn peek(&self, t: &Track) -> Option<usize> {
+        if t.frames < MIN_OBS {
+            return None;
+        }
+        self.nearest(&code(t)).filter(|&(_, d)| d <= RADIUS || self.protos.len() >= MAX_KINDS).map(|x| x.0)
+    }
+
     /// Adds this step's contact outcomes of the tracks the policy saw to their kinds (`before`: counts before the step).
     pub fn learn(&mut self, of: &[(usize, usize)], before: &[(usize, usize)], tracks: &[Track]) {
         for (&(i, j), &(n0, k0)) in of.iter().zip(before) {
