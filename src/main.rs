@@ -15,6 +15,7 @@
 //!           Memory and baselines learn from those alone; with `cooc`, the encoder adds a SupCon term on them
 //!           (add `nonameloss` to train the encoder on co-occurrence only).
 //!   qimg=X  q_bits for the image memory only (default: Config::q_bits)
+//!   errbits=X  bits per wrong label in sleep's MDL (0 = log2(#labels); larger = discriminative sleep)
 
 use keyframe::{audio, baseline, data, encoder, model};
 
@@ -343,9 +344,11 @@ fn main() {
     let enc = !matches!(feat, Features::Raw);
     let names: Option<usize> = args.iter().find_map(|a| a.strip_prefix("names=")).map(|k| k.parse().expect("names=K needs a number"));
     let q_img: Option<f32> = args.iter().find_map(|a| a.strip_prefix("qimg=")).map(|q| q.parse().expect("qimg=X needs a number"));
+    let error_bits: f32 = args.iter().find_map(|a| a.strip_prefix("errbits=")).map_or(Config::default().error_bits, |q| q.parse().expect("errbits=X needs a number"));
+    let cfg0 = Config { error_bits, ..Config::default() };
     let mode = args
         .iter()
-        .find(|a| !["enc", "ssl", "nohead", "cooc", "center", "nonameloss"].contains(&a.as_str()) && !a.starts_with("names=") && !a.starts_with("qimg="))
+        .find(|a| !["enc", "ssl", "nohead", "cooc", "center", "nonameloss"].contains(&a.as_str()) && !a.starts_with("names=") && !a.starts_with("qimg=") && !a.starts_with("errbits="))
         .cloned()
         .unwrap_or_else(|| "1".into());
     let grades = data::grades();
@@ -407,8 +410,8 @@ fn main() {
             println!("{:>6} {:>6} {:>6} | {score:>10.1} {pts:>14.1} {kfs:>10.0}", c.prior_strength, c.vigilance, c.q_bits);
         }
     } else {
-        println!("{eval:?} run: {seeds} seed(s), {:?}\n", Config::default());
-        let jobs: Vec<(Config, u64)> = (0..seeds).map(|s| (Config::default(), s)).collect();
+        println!("{eval:?} run: {seeds} seed(s), {cfg0:?}\n");
+        let jobs: Vec<(Config, u64)> = (0..seeds).map(|s| (cfg0, s)).collect();
         let runs = run_all(&jobs, &grades, &sets, eval, names, q_img, true, seeds as usize);
         print_table(&runs, eval);
     }

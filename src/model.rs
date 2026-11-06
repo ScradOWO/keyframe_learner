@@ -42,11 +42,12 @@ pub struct Config {
     pub vigilance: f32,      // min cosine to count as "same concept"
     pub prior_strength: f32, // pseudo-inputs of base-rate prior in every keyframe's coding probabilities
     pub q_bits: f32,         // storage: each unit with p >= 1/64 costs log2(D) + q_bits. Sleep's lambda.
+    pub error_bits: f32,     // bits charged per wrong label in replay; 0 = log2(#labels), the plain MDL cost
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { d: 8192, k: 256, fan: 12, vigilance: 0.65, prior_strength: 1.0, q_bits: 12.0 } // tuned on val (2-round sweep)
+        Config { d: 8192, k: 256, fan: 12, vigilance: 0.65, prior_strength: 1.0, q_bits: 12.0, error_bits: 0.0 } // tuned on val (2-round sweep)
     }
 }
 
@@ -173,8 +174,10 @@ impl Model {
         Some((j, Self::cosine(&self.frames[j], h)))
     }
 
+    /// Cost of one wrong label. Plain MDL says log2(#labels) (send the right one); a larger `error_bits`
+    /// makes sleep discriminative: it will not trade recognition errors for cheaper input coding.
     fn label_bits(&self) -> f32 {
-        (self.n_labels.max(1) as f32).log2()
+        if self.cfg.error_bits > 0.0 { self.cfg.error_bits } else { (self.n_labels.max(1) as f32).log2() }
     }
 
     /// Bits to code (h, label) with keyframe j: which keyframe + residual + label fix if j's label is wrong.
@@ -260,6 +263,14 @@ impl Model {
         Bits { model, data }
     }
 
+    /// How many replayed inputs the current memory would label wrongly.
+    pub fn replay_errors(&self) -> usize {
+        if self.frames.is_empty() {
+            return 0;
+        }
+        self.assign().iter().zip(&self.replay).filter(|(j, (_, l))| self.frames[**j].label != *l).count()
+    }
+
     /// Sleep: (1) greedy same-label merges that cut bits, (2) two rounds of re-assign + re-fit each keyframe
     /// to the inputs it codes, dropping keyframes that code none of their own label. Kept only if exact
     /// total bits fall; otherwise memory is restored.
@@ -272,13 +283,13 @@ impl Model {
         }
         let snapshot = self.frames.clone();
 
-        // (1) Merges. Delta is local (inputs coded by the pair) plus the global log2(K) saving; the
-        // exact check at the end catches anything the local estimate misses.
-        let assign = self.assign();
-        let mut items: Vec<Vec<usize>> = vec![Vec::new(); self.frames.len()];
-        for (t, &j) in assign.iter().enumerate() {
-            items[j].push(t);
-        }
+        // (1) Merges. Delta per candidate: the pair's own inputs re-coded by the merged keyframe, plus every
+        // other input the merged keyframe would now capture (with its label gain or loss), plus model bits and
+        // the global log2(K) saving. Inputs leaving the pair for a third keyframe are not tracked (they are
+        // charged as if coded by the merge: conservative); the exact check at the end catches the rest.
+        let mut assign = self.assign();
+        let mut best: Vec<f32> = assign.iter().zip(&self.replay).map(|(&j, (h, _))| self.frames[j].data_bits(h)).collect();
+        let err = self.label_bits();
         let mut alive = vec![true; self.frames.len()];
         let mut k_alive = self.frames.len();
         let n_inputs = self.replay.len() as f32;
@@ -300,18 +311,28 @@ impl Model {
                 for &(_, a, b) in &pairs {
                     let (fa, fb) = (&self.frames[a], &self.frames[b]);
                     let m = Keyframe::merged(fa, fb);
-                    let replay = &self.replay;
-                    let old: f32 = items[a].iter().map(|&t| fa.data_bits(&replay[t].0)).sum::<f32>()
-                        + items[b].iter().map(|&t| fb.data_bits(&replay[t].0)).sum::<f32>();
-                    let new: f32 = items[a].iter().chain(&items[b]).map(|&t| m.data_bits(&replay[t].0)).sum();
+                    let (mut d_data, mut moves) = (0f32, Vec::new());
+                    for (t, (h, l)) in self.replay.iter().enumerate() {
+                        let (cur, bm) = (assign[t], m.data_bits(h));
+                        if cur == a || cur == b {
+                            d_data += bm - best[t]; // same label as the merge: no label change
+                            moves.push((t, bm));
+                        } else if bm < best[t] {
+                            let was_wrong = self.frames[cur].label != *l;
+                            d_data += bm - best[t] + err * ((m.label != *l) as u8 as f32 - was_wrong as u8 as f32);
+                            moves.push((t, bm));
+                        }
+                    }
                     let k = k_alive as f32;
                     let q = self.cfg.q_bits;
-                    let delta = m.model_bits(q) - fa.model_bits(q) - fb.model_bits(q) + new - old + n_inputs * ((k - 1.0).log2() - k.log2());
+                    let delta = m.model_bits(q) - fa.model_bits(q) - fb.model_bits(q) + d_data + n_inputs * ((k - 1.0).log2() - k.log2());
                     if delta < 0.0 {
                         self.frames[a] = m;
                         alive[b] = false;
-                        let moved = std::mem::take(&mut items[b]);
-                        items[a].extend(moved);
+                        for (t, bm) in moves {
+                            assign[t] = a;
+                            best[t] = bm;
+                        }
                         k_alive -= 1;
                         rep.merges += 1;
                         merged_one = true;
@@ -430,6 +451,24 @@ mod tests {
         assert!(m.surprise(&probe, 0) < m.surprise(&probe, 1), "wrong label costs extra bits");
         assert_eq!(m.predict(&blob(&mut r, &a)), Some(0));
         assert_eq!(m.predict(&blob(&mut r, &b)), Some(1));
+    }
+
+    #[test]
+    fn discriminative_sleep_does_not_add_replay_errors() {
+        // Two labels whose inputs overlap: cheap generative merges could blur the boundary.
+        let mut r = Rng::new(9);
+        let a: Vec<f32> = (0..784).map(|i| (i < 450) as u8 as f32).collect();
+        let b: Vec<f32> = (0..784).map(|i| (i >= 334) as u8 as f32).collect();
+        let mut m = Model::new(Config { vigilance: 1.01, error_bits: 1000.0, ..Config::default() }, 784, 1);
+        for _ in 0..25 {
+            m.learn(&blob(&mut r, &a), 0);
+            m.learn(&blob(&mut r, &b), 1);
+        }
+        let before = m.replay_errors();
+        let rep = m.sleep();
+        assert!(rep.after.total() <= rep.before.total());
+        assert!(m.replay_errors() <= before, "errors {before} -> {}", m.replay_errors());
+        assert!(m.keyframes() < 50, "should still merge within a label: {}", m.keyframes());
     }
 
     #[test]

@@ -208,6 +208,17 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 - The encoder name loss helps from k=5 up, by 1-2 points (up to 3 on digits). At k=1 it hurts letters, likely by overfitting to 26 samples. Differences under about 3 points are within seed spread.
 - Sanity check: at k=1, NCM and 1-NN give identical scores, as they must with one example per class.
 
+## Stage 10 (done, negative): why pictures trail 1-NN
+
+- The question: the keyframe memory trailed 1-NN on the same embedding by about 4 points on pictures (stage 8). Is that the compression trade-off, or the representation?
+- The fly expansion is not the cause. On the stage 8 exam, NCM on the embedding and NCM on the sparse code are within 0.8 points (SupCon: 85.0 vs 84.3 letters, 84.0 vs 84.8 digits). The expansion neither loses nor adds information.
+- The keyframe count is not tunable this way. On val, cutting `q_bits` from 12 to 0.75 for pictures only (`qimg=X`) raised keyframes from 107 to 117, and accuracy stayed flat at 92.4-92.5 letters and 88.7-89.2 digits.
+- Discriminative sleep did not help either. `errbits=X` charges X bits per wrong label, and merges now also count the inputs of other keyframes that the merged keyframe would capture. On val, `errbits` of 0, 32, 128 and 512 gave identical keyframe counts (101-102) and accuracy within 0.3 points.
+- The reason: after sleep, memory makes almost no errors on the inputs it has seen. The gap appears only on unseen fonts. Averaging a letter's styles (print, display, handwriting) into about 3 keyframes blurs generalization in a way that MDL on training data cannot see. 1-NN keeps every style.
+- What could work instead: an acceptance test that measures generalization rather than training fit. For example, prequential (held-out) coding of a replay slice during sleep. This is not built.
+- Defaults are unchanged in effect: `error_bits` 0 = log2(#labels). The merge accounting now includes captured inputs, which is more correct MDL, and val accuracy stays within noise of before.
+- GPU nondeterminism: identical encoder configs differ by up to about 1 point between runs. Differences below that are noise.
+
 ## Agent A (done): curiosity in a grid world (`agent/`)
 
 - A 15x15 grid with rooms and 147 reachable cells. It has a "noisy TV" region of 16 cells whose colors re-randomize every step, and a switch that toggles a lamp in another room. The agent sees a 5x5 egocentric one-hot view and has 4 actions.
@@ -228,7 +239,7 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 
 ## Next stages
 
-1. Close the 4-point image gap to 1-NN within keyframe memory. Try more keyframes per symbol for diverse styles (a per-modality `q_bits`, tuned on val), or k-nearest-keyframe voting.
+1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).
 2. Continual encoder learning: re-encode memory during sleep, so keyframes don't go stale.
 3. A matched-prototype ablation: per-class k-means with the same K versus MDL sleep.
 4. A teacher loop. Scripted first. Then Opus writes the syllabus, Haiku makes open-ended lessons, and code grades fixed-label lessons. Curiosity picks the next lesson.
