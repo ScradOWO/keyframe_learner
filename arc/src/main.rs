@@ -6,6 +6,11 @@
 //!        so the dev row's prior is fit on folds 0-2 only.
 //! eval:  fits the prior on all 400 training tasks, then scores evaluation.
 //!
+//! sleep [eval]: wake (solve) / sleep (compress solved programs into library
+//!        primitives) rounds; v2 vs v3 at node budgets and the time budget.
+//!        Without `eval`: cross-fitted over training folds. With `eval`: library
+//!        built on all 400 training tasks, then evaluation scored once.
+//!
 //! Env: ARC_BUDGET_MS (default 1500), ARC_THREADS (default 6), ARC_NO_ORDER=1
 //! skips the learned-order search, ARC_LIST=1 lists unsolved non-dev training ids,
 //! ARC_BG_MOST=1 switches background to "always most common" for comparison.
@@ -13,6 +18,8 @@
 use arc::dsl::{Op, attempts, mdl_order, prior_order, search_prior, Budget, Prior, Program, FAMILIES, MAX_DEPTH};
 use arc::{load_dir, print_stats, Task};
 use std::path::PathBuf;
+
+mod sleep;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -38,6 +45,8 @@ fn load(sub: &str) -> Vec<Task> {
 
 struct Res {
     found: Vec<Program>,
+    found_at: Vec<usize>,
+    secs: f64,
     nodes: usize,
     first_hit: Option<(usize, f64)>,
 }
@@ -57,7 +66,7 @@ fn run(tasks: &[Task], priors: &[Prior], which: impl Fn(usize) -> usize + Sync) 
                 let t = &tasks[i];
                 let tests: Vec<_> = t.test.iter().map(|p| p.0.clone()).collect();
                 let r = search_prior(&t.train, &tests, &priors[which(i)], MAX_DEPTH, &budget);
-                *out[i].lock().unwrap() = Some(Res { found: r.found, nodes: r.nodes, first_hit: r.first_hit });
+                *out[i].lock().unwrap() = Some(Res { found: r.found, found_at: r.found_at, secs: r.secs, nodes: r.nodes, first_hit: r.first_hit });
             });
         }
     });
@@ -150,8 +159,11 @@ fn usage(idx: &[usize], progs: &[Option<Program>]) {
 
 fn main() {
     let split = std::env::args().nth(1).unwrap_or_else(|| "train".into());
+    if split == "sleep" {
+        return sleep::main(std::env::args().nth(2).as_deref() == Some("eval"));
+    }
     if split != "train" && split != "eval" {
-        eprintln!("usage: arc [train|eval]");
+        eprintln!("usage: arc [train|eval|sleep [eval]]");
         std::process::exit(2);
     }
     if std::env::var("ARC_BG_MOST").is_ok() {

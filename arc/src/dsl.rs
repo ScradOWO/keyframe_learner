@@ -84,6 +84,9 @@ pub enum Op {
     /// Finisher only: learned 3x3 neighborhood -> color table (10 = off-grid).
     /// A neighborhood not seen in training keeps its color.
     Local(Arc<[([u8; 9], u8)]>),
+    /// Library primitive `id` learned in sleep: runs `body` in order. `var` is
+    /// this instance among the entry's `nvar` (a free slot's variants, or 1).
+    Lib { id: u16, var: u16, nvar: u16, body: Arc<[Op]> },
 }
 
 /// Primitive families; an op's bits are the family name plus its parameters.
@@ -191,6 +194,7 @@ impl Op {
             PeriodFill(_) => 29,
             Recolor(..) => 30,
             Local(_) => 31,
+            Lib { id, .. } => START + 1 + *id as usize,
         }
     }
 
@@ -212,6 +216,7 @@ impl Op {
             Mirror(k) => (u(k), 5),
             Kron(b) => (b as usize, 2),
             Recolor(k, key, _) => (u(k) * u(NKEY) + u(key), 5 * u(NKEY)),
+            Lib { var, nvar, .. } => (var as usize, nvar as usize),
             _ => (0, 1),
         }
     }
@@ -246,6 +251,9 @@ impl Op {
                 o.c[i] = t.binary_search_by(|e| e.0.cmp(&k)).map_or(g.c[i], |j| t[j].1);
             }
             return Some(o);
+        }
+        if let Lib { body, .. } = self {
+            return body.iter().try_fold(g.clone(), |g, o| o.apply(&g));
         }
         match *self {
             Rot90 => build(w, h, |r, c| g.get(h - 1 - c, r)),
@@ -367,7 +375,7 @@ impl Op {
                 })
             }
             PeriodFill(m) => period_fill(g, m),
-            Local(_) => unreachable!(),
+            Local(_) | Lib { .. } => unreachable!(),
             Recolor(k, key, t) => {
                 let mut o = g.clone();
                 for inf in obj_infos(g, bg(g), k) {
@@ -1041,15 +1049,7 @@ impl Program {
     }
 
     pub fn describe(&self) -> String {
-        let mut s: Vec<String> = self
-            .ops
-            .iter()
-            .map(|o| match o {
-                Op::Recolor(k, key, _) => format!("Recolor({k}, {key})"),
-                Op::Local(t) => format!("Local({} entries)", t.len()),
-                _ => format!("{o:?}"),
-            })
-            .collect();
+        let mut s: Vec<String> = self.ops.iter().map(describe_op).collect();
         if self.cmap.is_some() {
             s.push("ColorMap".into());
         }
@@ -1057,8 +1057,20 @@ impl Program {
     }
 }
 
+/// Readable form of one op; a library op shows its body.
+pub fn describe_op(o: &Op) -> String {
+    match o {
+        Op::Recolor(k, key, _) => format!("Recolor({k}, {key})"),
+        Op::Local(t) => format!("Local({} entries)", t.len()),
+        Op::Lib { id, body, .. } => format!("L{id}[{}]", body.iter().map(describe_op).collect::<Vec<_>>().join(" > ")),
+        _ => format!("{o:?}"),
+    }
+}
+
 /// Bits for each token given the previous one: `lp[prev][next]`, prev in
 /// 0..=START, next in 0..=END. Uniform, or fitted from solved programs.
+/// With a library, library entry j is token START + 1 + j (both as prev and
+/// next); the START column is then a dead entry (infinite bits).
 #[derive(Clone, Debug)]
 pub struct Prior {
     pub lp: Vec<Vec<f64>>,
@@ -1066,21 +1078,31 @@ pub struct Prior {
     pub var: Vec<Vec<f64>>,
 }
 
-/// Number of variants per family (color_map has one; its entries are a table).
-fn variant_counts() -> Vec<usize> {
+/// Number of variants per token (color_map has one; its entries are a table).
+/// END and START have none; library entry j has `lib_vars[j]`.
+fn variant_counts(lib_vars: &[usize]) -> Vec<usize> {
     let mut n = vec![1; NF];
     for o in all_ops().into_iter().chain([Op::Recolor(0, 0, [255; 16])]) {
         n[o.family()] = o.variant().1;
+    }
+    if !lib_vars.is_empty() {
+        n.extend([0, 0]);
+        n.extend(lib_vars);
     }
     n
 }
 
 impl Prior {
     pub fn uniform() -> Prior {
-        Prior {
-            lp: vec![vec![((NF + 1) as f64).log2(); NF + 1]; START + 1],
-            var: variant_counts().into_iter().map(|n| vec![(n as f64).log2(); n]).collect(),
-        }
+        Prior::uniform_lib(&[])
+    }
+
+    /// Uniform over families, END and `lib_vars.len()` library entries.
+    pub fn uniform_lib(lib_vars: &[usize]) -> Prior {
+        let (rows, ntok) = (START + 1 + lib_vars.len(), NF + 1 + lib_vars.len());
+        let cols = if lib_vars.is_empty() { NF + 1 } else { rows };
+        let row: Vec<f64> = (0..cols).map(|n| if n == START { f64::INFINITY } else { (ntok as f64).log2() }).collect();
+        Prior { lp: vec![row; rows], var: variant_counts(lib_vars).into_iter().map(|n| vec![(n as f64).log2(); n]).collect() }
     }
 
     /// Bigram counts over token sequences, smoothed toward an add-one unigram:
@@ -1088,10 +1110,17 @@ impl Prior {
     /// a family: p(v | f) = (c(v) + alpha / n_f) / (c(f) + alpha). Like keyframe
     /// firing probabilities: counts plus a pseudo-count floor.
     pub fn fit(progs: &[&Program], alpha: f64) -> Prior {
-        let v = NF + 1;
+        Prior::fit_lib(progs, alpha, &[])
+    }
+
+    /// `fit` over a vocabulary extended by library entries (see `Prior`).
+    pub fn fit_lib(progs: &[&Program], alpha: f64, lib_vars: &[usize]) -> Prior {
+        let rows = START + 1 + lib_vars.len();
+        let v = if lib_vars.is_empty() { NF + 1 } else { rows };
+        let ntok = NF + 1 + lib_vars.len(); // every token but START can follow
         let mut uni = vec![0.0; v];
-        let mut big = vec![vec![0.0; v]; START + 1];
-        let mut cv: Vec<Vec<f64>> = variant_counts().into_iter().map(|n| vec![0.0; n]).collect();
+        let mut big = vec![vec![0.0; v]; rows];
+        let mut cv: Vec<Vec<f64>> = variant_counts(lib_vars).into_iter().map(|n| vec![0.0; n]).collect();
         for p in progs {
             for t in p.tokens().windows(2) {
                 uni[t[1]] += 1.0;
@@ -1102,7 +1131,7 @@ impl Prior {
             }
         }
         let tot: f64 = uni.iter().sum();
-        let pu: Vec<f64> = uni.iter().map(|&n| (n + 1.0) / (tot + v as f64)).collect();
+        let pu: Vec<f64> = (0..v).map(|n| if n == START { 0.0 } else { (uni[n] + 1.0) / (tot + ntok as f64) }).collect();
         let lp = big
             .iter()
             .map(|row| {
@@ -1212,6 +1241,8 @@ impl Default for Budget {
 pub struct SearchResult {
     /// Consistent programs in discovery order.
     pub found: Vec<Program>,
+    /// Nodes searched when each `found` program was recorded.
+    pub found_at: Vec<usize>,
     /// Chain states materialized.
     pub nodes: usize,
     /// (nodes, seconds) when the first consistent program appeared.
@@ -1309,14 +1340,19 @@ fn hash_state(s: &[Grid]) -> u64 {
 /// train pair and run on every test input. Same-size tasks only try chains
 /// that keep each grid's size (typed pruning by output size).
 pub fn search_prior(train: &[(Grid, Grid)], tests: &[Grid], prior: &Prior, max_depth: usize, budget: &Budget) -> SearchResult {
+    search_ops(train, tests, prior, &all_ops(), max_depth, budget)
+}
+
+/// `search_prior` over a given op set, e.g. `all_ops()` plus library instances.
+/// The prior must cover every op's token.
+pub fn search_ops(train: &[(Grid, Grid)], tests: &[Grid], prior: &Prior, ops: &[Op], max_depth: usize, budget: &Budget) -> SearchResult {
     let t0 = Instant::now();
     let ntr = train.len();
     let ys: Vec<&Grid> = train.iter().map(|p| &p.1).collect();
     let root: Vec<Grid> = train.iter().map(|p| p.0.clone()).chain(tests.iter().cloned()).collect();
     let same = train.iter().all(|(i, o)| (i.h, i.w) == (o.h, o.w));
-    let ops = all_ops();
-    // Successors sorted by step bits, per previous family (or START).
-    let succ: Vec<Vec<(f64, Op)>> = (0..=START)
+    // Successors sorted by step bits, per previous token (family, START or library).
+    let succ: Vec<Vec<(f64, Op)>> = (0..prior.lp.len())
         .map(|p| {
             let mut v: Vec<(f64, Op)> = ops.iter().map(|o| (prior.op_bits(p, o), o.clone())).collect();
             v.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1325,7 +1361,7 @@ pub fn search_prior(train: &[(Grid, Grid)], tests: &[Grid], prior: &Prior, max_d
         .collect();
     let prev_tok = |n: &Node| n.op.as_ref().map_or(START, |o| o.family());
 
-    let mut res = SearchResult { found: Vec::new(), nodes: 0, first_hit: None, secs: 0.0 };
+    let mut res = SearchResult { found: Vec::new(), found_at: Vec::new(), nodes: 0, first_hit: None, secs: 0.0 };
     let mut nodes = vec![Node { parent: 0, op: None, depth: 0, cost: 0.0, state: Some(root.clone()) }];
     let mut visited = HashSet::from([hash_state(&root)]);
     let mut fincache: HashMap<u64, Vec<Fin>> = HashMap::new();
@@ -1346,6 +1382,7 @@ pub fn search_prior(train: &[(Grid, Grid)], tests: &[Grid], prior: &Prior, max_d
                 }
             };
             res.found.push(Program { ops, cmap });
+            res.found_at.push(res.nodes);
             if res.first_hit.is_none() {
                 res.first_hit = Some((res.nodes, t0.elapsed().as_secs_f64()));
             }

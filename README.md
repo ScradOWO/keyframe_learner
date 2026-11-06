@@ -456,6 +456,15 @@ Learned P(move) when free / occupied, on new seeds:
 - For context: published ARC-AGI-1 evaluation numbers for hand-written DSL search range from low single digits to about 20% or more for very large DSLs. This sits in that range, not near the frontier.
 - Runtime: about 2 min for training and about 3.5 min for evaluation, on 6 threads. Time-budget results vary slightly with machine load; node-budget results are exact.
 
+## ARC-AGI v3 (done, negative): sleep for programs (library learning)
+
+- Wake solves tasks. Sleep proposes recurring 2-3-op sub-programs as new primitives and keeps one only if the library cost plus the rewritten programs costs fewer bits (an MDL gate, in the spirit of DreamCoder's abstraction step). There were 3 rounds, cross-fitted on training folds, and the library for evaluation was built from all 400 training tasks. Evaluation was run once, after the success rule was stated: beat v2 accuracy at 1000 nodes, or coverage at equal accuracy.
+- The result: the gate accepted no primitive, in any fold or round. Evaluation at 1000 nodes is 42/400 for both v2 and v3. The success check fails.
+- The best rejected candidates still cost bits: `Select > Select` (+4 to +6 bits), `remove > Largest` (+13).
+- Why: solved programs are short, mostly one chain op plus a learned finisher. No 2-3-op chain recurs in more than 2 programs, so no abstraction pays for its own body. The structure that recurs (for example `Overlay > Recolor`) ends in a per-task learned table, which the bigram prior already captures.
+- The lesson: compression into a library can only pay once wake solves longer, more varied programs, through deeper search or a richer DSL. The MDL gate did its job here by refusing abstractions that don't pay.
+- Run with `cd arc && cargo run --release -- sleep [eval]` (about 12 min for training and 8 min for evaluation, on 8 threads).
+
 ## Next stages
 
 1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).

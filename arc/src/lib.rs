@@ -2,6 +2,7 @@
 //! The program search lives in `dsl`.
 
 pub mod dsl;
+pub mod library;
 
 use serde_json::Value;
 use std::path::Path;
