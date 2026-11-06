@@ -314,6 +314,28 @@ L3 tests a curious policy: drive toward the least-known object and touch it (con
 - Acting on purpose costs self-localization: -1.5 points on cells, and -6 to -7.5 points on subpixel.
 - The lesson: curiosity must work at the level of kinds, not instances. Once it knows what distractors do, a new distractor is not novel. That is the keyframe idea applied to objects: kinds as keyframes, curiosity on a kind's uncertainty.
 
+## Agent L3b (done, negative): kind-level curiosity (`agent/src/l3b.rs`)
+
+- Pre-registered on seeds 1-3 and confirmed on new seeds 7-9. Directed contact counts only when the thing is in the patch the self walks into.
+- An online kind memory clusters tracks by passive behavior: leader clustering that spawns a kind on surprise and gets a sleep-style nudge at episode end, capped at 8 kinds.
+- Curiosity picks the object whose kind is most uncertain about "does it move when I walk into it?". Policies compared: random, instance-curious (L3), kind-curious (L3b), over 25 worlds x 200 steps per seed.
+
+| seeds | policy | block/1k | distractor/1k | static/1k | pushes/1k | self found | ARI | pushable found |
+|---|---|---|---|---|---|---|---|---|
+| 1-3 (pre-reg) | random | 109 | 141 | 149 | 18.0 | 88.9% | 0.66 | 2/3 |
+| | instance-curious | 119 | 173 | 339 | 13.4 | 87.6% | 0.59 | 2/3 |
+| | kind-curious | 111 | 162 | 315 | 16.5 | 86.2% | 0.57 | 2/3 |
+| 7-9 (confirm) | random | 108 | 136 | 126 | 14.9 | 85.6% | 0.64 | 1/3 |
+| | instance-curious | 135 | 160 | 323 | 14.0 | 83.9% | 0.71 | 0/3 |
+| | kind-curious | 148 | 145 | 308 | 17.1 | 83.0% | 0.57 | 1/3 |
+
+- This failed: kind curiosity found pushable no more often than random, and later on seeds 1-3. Subpixel gave 0/3 for every policy.
+- One real effect: kind curiosity cut distractor chasing against instance curiosity, and gave the most block contacts and pushes on 7-9. It did not change discovery.
+- Kinds over-split. The memory always hit its cap of 8, with distractors split into 3-5 kinds along moving rate, so near-duplicate kinds kept looking uncertain.
+- Both curious policies spend about 2.5x more steps next to static items, yet log few directed contacts with them. This is unexplained; greedy navigation stalls are suspected but not checked.
+- Directed contact alone (pre-registered here) lets random find pushable in 2/3 and 1/3 seeds, against 0/3 with 8-neighbour contact. The feature mattered more than the policy.
+- Takeaway after L3 and L3b: two curiosity policies, each pre-registered, gave no gain over random for discovering kinds. The bottleneck looks like navigation and kind memory, not the curiosity signal. The next agent step should start with diagnosis (where curious agents stall, and why kinds over-split) before any new policy.
+
 ## Next stages
 
 1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).

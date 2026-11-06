@@ -7,12 +7,13 @@
 //! `cargo run --release -- l1 [fresh]` runs the L0 pixel world / L1 self-discovery experiment instead (src/l1.rs).
 //! `l1 subpixel [coarse]` runs L1b on the 1-px-position world; `l2 [fresh] [subpixel]` runs L2 (src/l2.rs) with the L2b tracker;
 //! `l3 [fresh] [subpixel]` runs L3, curious vs random interaction (src/l3.rs);
-//! `l3 directed` is the post-hoc contact definition.
+//! `l3 directed` is the post-hoc contact definition; `l3b [fresh|fresh7] [subpixel]` runs L3b, kind-level curiosity (src/l3b.rs).
 
 mod env;
 mod l1;
 mod l2;
 mod l3;
+mod l3b;
 mod pixel;
 
 use env::{Env, OBS, W};
@@ -174,6 +175,11 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l3b") {
+        // `fresh7`: seeds 7-9, the L3b confirmation set (seeds 1-6 have been looked at).
+        let seeds = if arg("fresh7") { vec![7, 8, 9] } else { seeds };
+        return l3b::main(&seeds, if arg("subpixel") { sub[1] } else { l1::Mode::Cells });
     }
     if arg("l3") {
         return l3::main(&seeds, if arg("subpixel") { sub[1] } else { l1::Mode::Cells }, arg("directed"));

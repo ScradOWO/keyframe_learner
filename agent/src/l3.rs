@@ -142,13 +142,20 @@ fn touching(a: Pos, b: Pos) -> bool {
 }
 
 #[derive(Default)]
-struct Score {
-    steps: usize,
-    contacts: [usize; 3], // steps touching >= 1 block, distractor, static item
-    pushes: usize,
-    frames: usize, // non-no-op frames
-    hits: usize,   // self estimate within 1 patch of the body
-    diag: [(f64, f64, usize); 5], // diagnostic, per true kind of clustered tracks: sum contacts, sum P(move|contact), count
+pub(crate) struct Score {
+    pub steps: usize,
+    pub contacts: [usize; 3], // steps touching >= 1 block, distractor, static item
+    pub pushes: usize,
+    pub frames: usize, // non-no-op frames
+    pub hits: usize,   // self estimate within 1 patch of the body
+    pub diag: [(f64, f64, usize); 5], // diagnostic, per true kind of clustered tracks: sum contacts, sum P(move|contact), count
+}
+
+/// Directed-contact aim: the patch "me" walks into with action `a` (None for no-op or off-grid). Learner state only.
+pub fn aim(me: usize, a: usize) -> Option<usize> {
+    let (x, y) = ((me % NP) as isize, (me / NP) as isize);
+    let (ax, ay) = [(x, y - 1), (x, y + 1), (x - 1, y), (x + 1, y), (-1, -1)][a];
+    (ax >= 0 && ay >= 0 && ax < NP as isize && ay < NP as isize).then(|| ay as usize * NP + ax as usize)
 }
 
 fn argmax(v: &[f32]) -> usize {
@@ -156,16 +163,20 @@ fn argmax(v: &[f32]) -> usize {
 }
 
 /// One L3 episode: policy acts, L1 learns, L2b tracks; Score and tracks are ground-truth scored afterwards.
-fn episode<W: Room>(mut w: W, m: Mode, curious: bool, directed: bool, cont: &mut Contingency, r: &mut Rng, sc: &mut Score) -> Tracker {
+/// `kinds`: Some = L3b kind-level curiosity (src/l3b.rs) instead of L3's instance-level one (only if `curious`).
+pub(crate) fn episode<W: Room>(mut w: W, m: Mode, curious: bool, directed: bool, mut kinds: Option<&mut crate::l3b::Kinds>, cont: &mut Contingency, r: &mut Rng, sc: &mut Score) -> Tracker {
     let (mut prev, mut trace, mut tr) = (w.frame(), vec![0f32; NP * NP], Tracker::new());
     let mut touch = vec![(0usize, 0usize); NP * NP];
     for _ in 0..l1::EP_LEN {
         let me = argmax(&trace);
         let bl = if curious { blobs(&prev) } else { Vec::new() };
-        let a = if curious { act(&belief(me, &tr, &bl, &touch), r) } else { r.below(ACTIONS) };
-        let (x, y) = ((me % NP) as isize, (me / NP) as isize);
-        let (ax, ay) = [(x, y - 1), (x, y + 1), (x - 1, y), (x + 1, y), (-1, -1)][a];
-        let aim = (ax >= 0 && ay >= 0 && ax < NP as isize && ay < NP as isize).then(|| ay as usize * NP + ax as usize);
+        let mut of = Vec::new(); // L3b: (track, kind) pairs the policy saw this step
+        let a = match kinds.as_deref_mut().filter(|_| curious) {
+            Some(km) => { let (b, o) = crate::l3b::belief(me, &tr, &bl, km); of = o; act(&b, r) }
+            None if curious => act(&belief(me, &tr, &bl, &touch), r),
+            None => r.below(ACTIONS),
+        };
+        let aim = aim(me, a);
         let touches = |b: &Vec<usize>| if directed { aim.is_some_and(|q| b.contains(&q)) } else { b.iter().any(|&p| chebyshev1(p, me)) };
         tr.aim = directed.then_some(aim);
         let pushed = w.step(a);
@@ -177,9 +188,16 @@ fn episode<W: Room>(mut w: W, m: Mode, curious: bool, directed: bool, cont: &mut
         for b in bl.iter().filter(|b| b.iter().all(|&p| tr.labels[p].is_none()) && touches(b)) {
             touch[b[0]].0 += 1;
             touch[b[0]].1 += b.iter().any(|&p| moving(vis.d[p])) as usize;
+            if let Some(km) = kinds.as_deref_mut() {
+                km.still = (km.still.0 + 1, km.still.1 + b.iter().any(|&p| moving(vis.d[p])) as usize);
+            }
         }
+        let before: Vec<(usize, usize)> = of.iter().map(|&(i, _)| (tr.tracks[i].contact, tr.tracks[i].contact_moved)).collect();
         let t = w.truth();
         tr.step(&vis, &new_trace, me, &next, &patch_owners(&t), &l2::homes(&t));
+        if let Some(km) = kinds.as_deref_mut() {
+            km.learn(&of, &before, &tr.tracks);
+        }
         sc.steps += 1;
         sc.pushes += pushed.is_some() as usize;
         for (i, v) in [&t.blocks, &t.distractors, &t.items].into_iter().enumerate() {
@@ -192,6 +210,9 @@ fn episode<W: Room>(mut w: W, m: Mode, curious: bool, directed: bool, cont: &mut
         }
         (trace, prev) = (new_trace, next);
     }
+    if let Some(km) = kinds {
+        km.consolidate(&tr.tracks);
+    }
     tr
 }
 
@@ -202,8 +223,8 @@ fn arm(seed: u64, m: Mode, curious: bool, directed: bool, mut cont: Contingency)
     for ep in 0..EPISODES as u64 {
         let s = 2_000_000 + seed * 1000 + ep; // fresh worlds, used by neither L1 training nor L1/L2 testing
         let tr = match m {
-            Mode::Cells => episode(World::new(s), m, curious, directed, &mut cont, &mut r, &mut sc),
-            Mode::Sub { .. } => episode(SubWorld::new(s), m, curious, directed, &mut cont, &mut r, &mut sc),
+            Mode::Cells => episode(World::new(s), m, curious, directed, None, &mut cont, &mut r, &mut sc),
+            Mode::Sub { .. } => episode(SubWorld::new(s), m, curious, directed, None, &mut cont, &mut r, &mut sc),
         };
         l2::tally(&tr, &mut cov, &mut pur);
         for t in tr.tracks.iter().filter(|t| t.frames >= 20) {
