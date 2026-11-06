@@ -13,7 +13,7 @@
 //!
 //! deep [eval]: depth-4 wake, then v3 sleep on its programs (see `deep.rs`).
 //!
-//! Env: ARC_BUDGET_MS (default 1500), ARC_THREADS (default 6), ARC_NO_ORDER=1
+//! Env: ARC_BUDGET_MS (default 1500), ARC_NODES (node budget, replaces the time budget), ARC_THREADS (default 6), ARC_NO_ORDER=1
 //! skips the learned-order search, ARC_LIST=1 lists unsolved non-dev training ids,
 //! ARC_BG_MOST=1 switches background to "always most common" for comparison.
 
@@ -38,6 +38,13 @@ fn env(k: &str, d: usize) -> usize {
     std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
 
+fn budget_label() -> String {
+    match env("ARC_NODES", 0) {
+        0 => format!("{} ms/task", env("ARC_BUDGET_MS", 1500)),
+        n => format!("{n} nodes/task"),
+    }
+}
+
 fn load(sub: &str) -> Vec<Task> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../datasets/arc/ARC-AGI-master/data").join(sub);
     load_dir(&dir).unwrap_or_else(|e| {
@@ -56,7 +63,11 @@ struct Res {
 
 /// Search every task in parallel, task i under `priors[which(i)]`.
 fn run(tasks: &[Task], priors: &[Prior], which: impl Fn(usize) -> usize + Sync) -> Vec<Res> {
-    let budget = Budget { time: Duration::from_millis(env("ARC_BUDGET_MS", 1500) as u64), ..Budget::default() };
+    // ARC_NODES > 0: deterministic node budget (60 s safety cap per task), else the time budget.
+    let budget = match env("ARC_NODES", 0) {
+        0 => Budget { time: Duration::from_millis(env("ARC_BUDGET_MS", 1500) as u64), ..Budget::default() },
+        n => Budget { time: Duration::from_secs(60), max_nodes: n, ..Budget::default() },
+    };
     let next = AtomicUsize::new(0);
     let out: Vec<Mutex<Option<Res>>> = tasks.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
@@ -193,7 +204,7 @@ fn main() {
         let prior_of = |i: usize| priors[i % FOLDS].clone();
         let dev: Vec<usize> = all.iter().copied().filter(|i| i % FOLDS == DEV).collect();
         let fit_set: Vec<usize> = all.iter().copied().filter(|i| i % FOLDS != DEV).collect();
-        println!("\n-- budget {} ms/task, depth <= {MAX_DEPTH}, {ATTEMPTS} attempts; learned prior cross-fit over {FOLDS} folds --", env("ARC_BUDGET_MS", 1500));
+        println!("\n-- budget {}, depth <= {MAX_DEPTH}, {ATTEMPTS} attempts; learned prior cross-fit over {FOLDS} folds --", budget_label());
         header();
         row("training (400)", &all, &train, &r_train, &prior_of);
         row("training folds 0-2 (300)", &fit_set, &train, &r_train, &prior_of);
@@ -206,7 +217,7 @@ fn main() {
             println!("uncovered non-dev ({}): {}", un.len(), un.join(" "));
             let wrong: Vec<&str> = fit_set.iter().filter(|&&i| !r_train[i].found.is_empty() && progs[i].is_none()).map(|&i| train[i].id.as_str()).collect();
             println!("covered but no correct program, non-dev ({}): {}", wrong.len(), wrong.join(" "));
-            for &i in &fit_set {
+            for &i in &all {
                 if let Some(p) = &progs[i] {
                     println!("  solved {} [{}]", train[i].id, p.describe());
                 }
@@ -228,7 +239,7 @@ fn main() {
         let idx: Vec<usize> = (0..eval.len()).collect();
         let r_eval = run(&eval, &uni, |_| 0);
         let prior_of = |_| prior[0].clone();
-        println!("\n-- evaluation; prior fit on all 400 training tasks; budget {} ms/task --", env("ARC_BUDGET_MS", 1500));
+        println!("\n-- evaluation; prior fit on all 400 training tasks; budget {} --", budget_label());
         header();
         row("evaluation (400)", &idx, &eval, &r_eval, &prior_of);
         flush_diag();

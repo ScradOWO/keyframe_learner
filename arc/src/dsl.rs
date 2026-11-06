@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 pub const MAX_DEPTH: usize = 3;
 /// Object criteria, recolor keys, split picks and overlay logics.
-pub const NCRIT: u8 = 8;
-pub const NKEY: u8 = 12;
+pub const NCRIT: u8 = 9;
+pub const NKEY: u8 = 13;
 pub const NPICK: u8 = 8;
 pub const NLOGIC: u8 = 7;
 
@@ -78,6 +78,28 @@ pub enum Op {
     /// Cells of color m are unknown; fill them from the smallest translation
     /// period (rows x columns, or diagonal) that all known cells agree with.
     PeriodFill(u8),
+    // ---- v5 ops, chosen from training failures ----
+    /// Upscale by the number of non-background colors.
+    UpscaleN,
+    /// Background cells inside each object's bbox (8-connected, multi-color) get color c.
+    BboxFill(u8),
+    /// Drop every row equal to the row above, then every column equal to the one on its left.
+    Dedup,
+    /// Fixed-size crop: (corner 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right, h, w).
+    CropCorner(u8, u8, u8),
+    /// Repeat the non-background band of rows (0) or columns (1) with its smallest period across the grid.
+    PeriodTile(u8),
+    /// All-background rows and columns get color c.
+    FillLines(u8),
+    /// Swap the two colors of a 2-color grid (else the two non-background colors).
+    Swap,
+    /// Background cells copy a transformed self: 0 flip_h, 1 flip_v, 2 both, 3 rot180, 4 transpose.
+    SymOr(u8),
+    /// Non-background colors as a strip sorted by cell count (desc): (column 0 / row 1) x (all / skip the top).
+    ColorCount(u8),
+    /// Finisher only: learned stamp per (color, bbox h, bbox w) of each 8-connected
+    /// one-color object: the 5x5 window from (r0 - 1, c0 - 1); 255 = leave as is.
+    Stamp(Arc<[([u8; 3], [u8; 25])]>),
     /// Finisher only: (kind, key, table key -> color; 255 = unseen).
     /// Kinds 0-3 are objects (see Select); kind 4 is background regions.
     Recolor(u8, u8, [u8; 16]),
@@ -90,11 +112,13 @@ pub enum Op {
 }
 
 /// Primitive families; an op's bits are the family name plus its parameters.
-pub const FAMILIES: [&str; 33] = [
+pub const FAMILIES: [&str; 43] = [
     "rot90", "rot180", "rot270", "flip_h", "flip_v", "transpose", "upscale", "tile", "downscale",
     "crop_bbox", "largest", "smallest", "gravity", "select", "keep", "remove", "obj_gravity",
     "sym_fill", "sym_crop", "rays", "connect", "fill_enclosed", "split_pick", "overlay", "mirror",
-    "kron", "shift", "period", "halo", "period_fill", "recolor", "local", "color_map",
+    "kron", "shift", "period", "halo", "period_fill", "upscale_n", "bbox_fill", "dedup",
+    "crop_corner", "period_tile", "fill_lines", "swap", "sym_or", "color_count", "stamp",
+    "recolor", "local", "color_map",
 ];
 pub const NF: usize = FAMILIES.len();
 pub const COLOR_MAP: usize = NF - 1;
@@ -141,8 +165,18 @@ pub fn all_ops() -> Vec<Op> {
         v.extend((0..NPICK).map(|p| SplitPick(s, p)));
         v.extend((0..NLOGIC).map(|l| Overlay(s, l)));
     }
-    v.extend((0..5).map(Mirror));
+    v.extend((0..6).map(Mirror));
     v.extend([Kron(false), Kron(true)]);
+    v.extend([UpscaleN, Dedup, Swap]);
+    for c in 0..10 {
+        v.extend([BboxFill(c), FillLines(c)]);
+    }
+    for k in 0..4 {
+        v.extend((0..16).map(|s| CropCorner(k, s / 4 + 1, s % 4 + 1)));
+    }
+    v.extend((0..2).map(PeriodTile));
+    v.extend((0..5).map(SymOr));
+    v.extend((0..4).map(ColorCount));
     v
 }
 
@@ -192,8 +226,18 @@ impl Op {
             Period => 27,
             Halo(..) => 28,
             PeriodFill(_) => 29,
-            Recolor(..) => 30,
-            Local(_) => 31,
+            UpscaleN => 30,
+            BboxFill(_) => 31,
+            Dedup => 32,
+            CropCorner(..) => 33,
+            PeriodTile(_) => 34,
+            FillLines(_) => 35,
+            Swap => 36,
+            SymOr(_) => 37,
+            ColorCount(_) => 38,
+            Stamp(_) => 39,
+            Recolor(..) => 40,
+            Local(_) => 41,
             Lib { id, .. } => START + 1 + *id as usize,
         }
     }
@@ -207,13 +251,17 @@ impl Op {
             Gravity(d) | ObjGravity(d) | Shift(d) => (u(d), 4),
             Tile(a, b) => ((u(a) - 1) * 4 + u(b) - 2, 15), // (1, 1) is excluded
             Select(k, c) | Keep(k, c) | Remove(k, c) => (u(k) * u(NCRIT) + u(c), 4 * u(NCRIT)),
-            SymFill(m) | SymCrop(m) | FillEnclosed(m) | PeriodFill(m) => (u(m), 10),
+            SymFill(m) | SymCrop(m) | FillEnclosed(m) | PeriodFill(m) | BboxFill(m) | FillLines(m) => (u(m), 10),
             Rays(d, stop) => (u(d) * 2 + stop as usize, 2 * DIRS.len()),
             Connect(k) => (u(k), 6),
             Halo(c, d) => (u(c) * 2 + d as usize, 20),
             SplitPick(s, p) => (u(s) * u(NPICK) + u(p), 4 * u(NPICK)),
             Overlay(s, l) => (u(s) * u(NLOGIC) + u(l), 4 * u(NLOGIC)),
-            Mirror(k) => (u(k), 5),
+            Mirror(k) => (u(k), 6),
+            CropCorner(k, a, b) => (u(k) * 16 + (u(a) - 1) * 4 + u(b) - 1, 64),
+            PeriodTile(k) => (u(k), 2),
+            SymOr(k) => (u(k), 5),
+            ColorCount(k) => (u(k), 4),
             Kron(b) => (b as usize, 2),
             Recolor(k, key, _) => (u(k) * u(NKEY) + u(key), 5 * u(NKEY)),
             Lib { var, nvar, .. } => (var as usize, nvar as usize),
@@ -227,6 +275,8 @@ impl Op {
             Op::Recolor(_, _, t) => t.iter().filter(|&&v| v != 255).count() as f64 * 10f64.log2(),
             // each changed entry: a 3x3 key over 11 symbols plus the new color
             Op::Local(t) => t.iter().filter(|(k, v)| k[4] != *v).count() as f64 * (9.0 * 11f64.log2() + 10f64.log2()),
+            // each key: color and bbox size; each changed window cell: position plus color
+            Op::Stamp(t) => t.iter().map(|(_, s)| 10f64.log2() + 4.0 + s.iter().filter(|&&v| v != 255).count() as f64 * (25f64.log2() + 10f64.log2())).sum(),
             _ => 0.0,
         }
     }
@@ -333,7 +383,8 @@ impl Op {
                     1 => hcat(&fh, g),
                     2 => vcat(g, &fv),
                     3 => vcat(&fv, g),
-                    _ => vcat(&hcat(g, &fh)?, &hcat(&fv, &Rot180.apply(g)?)?),
+                    4 => vcat(&hcat(g, &fh)?, &hcat(&fv, &Rot180.apply(g)?)?),
+                    _ => vcat(&hcat(g, &Rot90.apply(g)?)?, &hcat(&Rot270.apply(g)?, &Rot180.apply(g)?)?),
                 }
             }
             Kron(inv) => {
@@ -375,6 +426,108 @@ impl Op {
                 })
             }
             PeriodFill(m) => period_fill(g, m),
+            UpscaleN => {
+                let b = bg(g);
+                let k = (0..10u8).filter(|v| *v != b && g.c.contains(v)).count();
+                if k < 2 {
+                    return None;
+                }
+                Upscale(k as u8).apply(g)
+            }
+            BboxFill(col) => {
+                let b = bg(g);
+                if col == b {
+                    return None;
+                }
+                let mut o = g.clone();
+                for cells in objects(g, b, true, true) {
+                    let (r0, c0, r1, c1) = bbox(cells.into_iter())?;
+                    (r0..=r1).flat_map(|r| (c0..=c1).map(move |c| (r, c))).filter(|&(r, c)| g.get(r, c) == b).for_each(|(r, c)| o.set(r, c, col));
+                }
+                Some(o)
+            }
+            Dedup => {
+                let rows: Vec<usize> = (0..h).filter(|&r| r == 0 || (0..w).any(|c| g.get(r, c) != g.get(r - 1, c))).collect();
+                let cols: Vec<usize> = (0..w).filter(|&c| c == 0 || (0..h).any(|r| g.get(r, c) != g.get(r, c - 1))).collect();
+                build(rows.len(), cols.len(), |r, c| g.get(rows[r], cols[c]))
+            }
+            CropCorner(k, a, b) => {
+                let (a, b) = (a as usize, b as usize);
+                if a > h || b > w || (a, b) == (h, w) {
+                    return None;
+                }
+                let (r0, c0) = (if k >= 2 { h - a } else { 0 }, if k % 2 == 1 { w - b } else { 0 });
+                crop(g, (r0, c0, r0 + a - 1, c0 + b - 1))
+            }
+            PeriodTile(0) => period_tile_rows(g),
+            PeriodTile(_) => Transpose.apply(&period_tile_rows(&Transpose.apply(g)?)?),
+            FillLines(col) => {
+                let b = bg(g);
+                if col == b {
+                    return None;
+                }
+                let er: Vec<bool> = (0..h).map(|r| (0..w).all(|c| g.get(r, c) == b)).collect();
+                let ec: Vec<bool> = (0..w).map(|c| (0..h).all(|r| g.get(r, c) == b)).collect();
+                build(h, w, |r, c| if er[r] || ec[c] { col } else { g.get(r, c) })
+            }
+            Swap => {
+                let b = bg(g);
+                let all: Vec<u8> = (0..10u8).filter(|v| g.c.contains(v)).collect();
+                let nb: Vec<u8> = all.iter().copied().filter(|&v| v != b).collect();
+                let (x, y) = match (all.len(), nb.len()) {
+                    (2, _) => (all[0], all[1]),
+                    (_, 2) => (nb[0], nb[1]),
+                    _ => return None,
+                };
+                build(h, w, |r, c| match g.get(r, c) {
+                    v if v == x => y,
+                    v if v == y => x,
+                    v => v,
+                })
+            }
+            SymOr(k) => {
+                let b = bg(g);
+                let ts: Vec<Grid> = match k {
+                    0 => vec![FlipH.apply(g)?],
+                    1 => vec![FlipV.apply(g)?],
+                    2 => vec![FlipH.apply(g)?, FlipV.apply(g)?, Rot180.apply(g)?],
+                    3 => vec![Rot180.apply(g)?],
+                    _ if h == w => vec![Transpose.apply(g)?],
+                    _ => return None,
+                };
+                build(h, w, |r, c| std::iter::once(g).chain(&ts).map(|t| t.get(r, c)).find(|&v| v != b).unwrap_or(b))
+            }
+            ColorCount(k) => {
+                let b = bg(g);
+                let mut n: Vec<(usize, u8)> = (0..10u8).filter(|&v| v != b).map(|v| (g.c.iter().filter(|&&x| x == v).count(), v)).filter(|x| x.0 > 0).collect();
+                n.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+                if n.windows(2).any(|p| p[0].0 == p[1].0) {
+                    return None; // ties make the order ambiguous
+                }
+                let n = if k >= 2 { n.get(1..)? } else { &n[..] };
+                let col = build(n.len(), 1, |r, _| n[r].1)?;
+                if k % 2 == 0 { Some(col) } else { Transpose.apply(&col) }
+            }
+            Stamp(ref t) => {
+                let b = bg(g);
+                let mut o = g.clone();
+                for cells in objects(g, b, true, false) {
+                    let (r0, c0, r1, c1) = bbox(cells.iter().copied())?;
+                    let key = [g.get(cells[0].0, cells[0].1), (r1 - r0 + 1) as u8, (c1 - c0 + 1) as u8];
+                    let Ok(j) = t.binary_search_by(|e| e.0.cmp(&key)) else { continue };
+                    for (i, &v) in t[j].1.iter().enumerate() {
+                        let (r, c) = (r0 as i32 - 1 + i as i32 / 5, c0 as i32 - 1 + i as i32 % 5);
+                        if v == 255 || r < 0 || c < 0 || r >= h as i32 || c >= w as i32 {
+                            continue;
+                        }
+                        let (r, c) = (r as usize, c as usize);
+                        if g.get(r, c) == b || cells.contains(&(r, c)) {
+                            o.set(r, c, v);
+                        }
+                    }
+                }
+                Some(o)
+            }
             Local(_) | Lib { .. } => unreachable!(),
             Recolor(k, key, t) => {
                 let mut o = g.clone();
@@ -520,6 +673,9 @@ pub struct ObjInfo {
     shape_freq: usize,
     color_freq: usize,
     most_colors: bool,
+    /// The bbox crop equals its left-right flip; how many objects are.
+    sym: bool,
+    sym_freq: usize,
 }
 
 /// Objects of a kind (bit 1: 8-connected, bit 2: multi-color) with the
@@ -561,6 +717,10 @@ pub fn obj_infos(g: &Grid, b: u8, kind: u8) -> Vec<ObjInfo> {
             let mut cnt = [0usize; 10];
             cells.iter().for_each(|&(r, c)| cnt[g.get(r, c) as usize] += 1);
             let main = (0..10).max_by_key(|&i| cnt[i]).unwrap();
+            let sym = cells.iter().all(|&(r, c)| {
+                let c2 = c1 - (c - c0);
+                g.get(r, c2) == g.get(r, c) && cells.contains(&(r, c2))
+            });
             let mut sh: Vec<(usize, usize)> = cells.iter().map(|&(r, c)| (r - r0, c - c0)).collect();
             sh.sort();
             shapes.push(sh);
@@ -576,6 +736,8 @@ pub fn obj_infos(g: &Grid, b: u8, kind: u8) -> Vec<ObjInfo> {
                 shape_freq: 0,
                 color_freq: 0,
                 most_colors: false,
+                sym,
+                sym_freq: 0,
             }
         })
         .collect();
@@ -583,6 +745,7 @@ pub fn obj_infos(g: &Grid, b: u8, kind: u8) -> Vec<ObjInfo> {
     sizes.sort();
     sizes.dedup();
     let maxc = infos.iter().map(|o| o.ncolors).max().unwrap_or(0);
+    let nsym = infos.iter().filter(|o| o.sym).count();
     for i in 0..infos.len() {
         let s = infos[i].cells.len();
         infos[i].rank_asc = sizes.iter().position(|&x| x == s).unwrap();
@@ -590,12 +753,14 @@ pub fn obj_infos(g: &Grid, b: u8, kind: u8) -> Vec<ObjInfo> {
         infos[i].shape_freq = shapes.iter().filter(|x| **x == shapes[i]).count();
         infos[i].color_freq = colors.iter().filter(|&&x| x == colors[i]).count();
         infos[i].most_colors = maxc > 1 && infos[i].ncolors == maxc;
+        infos[i].sym_freq = nsym;
     }
     infos
 }
 
 /// Object criteria: 0 largest, 1 smallest, 2 unique color, 3 unique shape,
-/// 4 most colors, 5 single pixel, 6 touches border, 7 has a hole.
+/// 4 most colors, 5 single pixel, 6 touches border, 7 has a hole, 8 the only
+/// left-right symmetric object.
 fn crit(cr: u8, o: &ObjInfo) -> bool {
     match cr {
         0 => o.rank_desc == 0,
@@ -605,13 +770,15 @@ fn crit(cr: u8, o: &ObjInfo) -> bool {
         4 => o.most_colors,
         5 => o.cells.len() == 1,
         6 => o.border,
-        _ => o.holes > 0,
+        7 => o.holes > 0,
+        _ => o.sym && o.sym_freq == 1,
     }
 }
 
 /// Recolor keys: 0 size, 1 size rank from largest, 2 from smallest, 3 touches
 /// border, 4 hole cells, 5 bbox height, 6 bbox width, 7 count of same shape,
-/// 8 is largest, 9 is smallest, 10 is a single pixel, 11 has a hole.
+/// 8 is largest, 9 is smallest, 10 is a single pixel, 11 has a hole, 12 size
+/// extreme (0 neither, 1 largest, 2 smallest, 3 both).
 fn obj_key(key: u8, o: &ObjInfo) -> usize {
     let (r0, c0, r1, c1) = o.bbox;
     let v = match key {
@@ -626,7 +793,8 @@ fn obj_key(key: u8, o: &ObjInfo) -> usize {
         8 => (o.rank_desc == 0) as usize,
         9 => (o.rank_asc == 0) as usize,
         10 => (o.cells.len() == 1) as usize,
-        _ => (o.holes > 0) as usize,
+        11 => (o.holes > 0) as usize,
+        _ => (o.rank_desc == 0) as usize + 2 * (o.rank_asc == 0) as usize,
     };
     v.min(15)
 }
@@ -782,6 +950,66 @@ fn period_fill(g: &Grid, m: u8) -> Option<Grid> {
         }
     }
     None
+}
+
+/// Rows from the first to the last non-background row repeat with their smallest
+/// period, in both directions, over the whole height.
+fn period_tile_rows(g: &Grid) -> Option<Grid> {
+    let b = bg(g);
+    let r0 = (0..g.h).find(|&r| (0..g.w).any(|c| g.get(r, c) != b))?;
+    let r1 = (0..g.h).rev().find(|&r| (0..g.w).any(|c| g.get(r, c) != b))?;
+    let same = |a: usize, x: usize| (0..g.w).all(|c| g.get(a, c) == g.get(x, c));
+    let p = (1..=r1 - r0 + 1).find(|&p| (r0..=r1).filter(|&r| r + p <= r1).all(|r| same(r, r + p)))?;
+    build(g.h, g.w, |r, c| g.get(r0 + (r as i64 - r0 as i64).rem_euclid(p as i64) as usize, c))
+}
+
+/// Learn a `Stamp` table; None on conflict, if nothing changes, or if the stamps
+/// do not reproduce every train output.
+pub fn learn_stamp(xs: &[Grid], ys: &[&Grid]) -> Option<Arc<[([u8; 3], [u8; 25])]>> {
+    let mut m: std::collections::BTreeMap<[u8; 3], ([u8; 25], [bool; 25], usize)> = Default::default();
+    let mut changed = false;
+    for (x, y) in xs.iter().zip(ys) {
+        let b = bg(x);
+        for cells in objects(x, b, true, false) {
+            let (r0, c0, r1, c1) = bbox(cells.iter().copied())?;
+            if r1 - r0 > 2 || c1 - c0 > 2 {
+                continue; // stamps only for objects up to 3x3
+            }
+            let key = [x.get(cells[0].0, cells[0].1), (r1 - r0 + 1) as u8, (c1 - c0 + 1) as u8];
+            let (s, moved, n) = m.entry(key).or_insert(([255; 25], [false; 25], 0));
+            *n += 1;
+            for (i, e) in s.iter_mut().enumerate() {
+                let (r, c) = (r0 as i32 - 1 + i as i32 / 5, c0 as i32 - 1 + i as i32 % 5);
+                if r < 0 || c < 0 || r >= x.h as i32 || c >= x.w as i32 {
+                    continue;
+                }
+                let (r, c) = (r as usize, c as usize);
+                let own = cells.contains(&(r, c));
+                if x.get(r, c) != b && !own {
+                    continue;
+                }
+                let v = y.get(r, c);
+                if *e != 255 && *e != v {
+                    return None;
+                }
+                changed |= v != x.get(r, c);
+                moved[i] |= v != x.get(r, c);
+                *e = v;
+            }
+        }
+    }
+    // A stamp that changes something must be seen on 2+ objects (no memorized
+    // one-offs); entries that never change their cell carry no information.
+    if m.values().any(|(_, mv, n)| *n < 2 && mv.contains(&true)) {
+        return None;
+    }
+    let t: Arc<[([u8; 3], [u8; 25])]> = m
+        .into_iter()
+        .filter(|(_, (_, mv, _))| mv.contains(&true))
+        .map(|(k, (s, mv, _))| (k, std::array::from_fn(|i| if mv[i] { s[i] } else { 255 })))
+        .collect();
+    let op = Op::Stamp(t.clone());
+    (changed && xs.iter().zip(ys).all(|(x, y)| op.apply(x).as_ref() == Some(*y))).then_some(t)
 }
 
 fn rays(g: &Grid, d: usize, stop: bool) -> Option<Grid> {
@@ -1062,6 +1290,7 @@ pub fn describe_op(o: &Op) -> String {
     match o {
         Op::Recolor(k, key, _) => format!("Recolor({k}, {key})"),
         Op::Local(t) => format!("Local({} entries)", t.len()),
+        Op::Stamp(t) => format!("Stamp({} keys)", t.len()),
         Op::Lib { id, body, .. } => format!("L{id}[{}]", body.iter().map(describe_op).collect::<Vec<_>>().join(" > ")),
         _ => format!("{o:?}"),
     }
@@ -1323,6 +1552,9 @@ fn finishers(cur: &[Grid], ys: &[&Grid], ntr: usize) -> Vec<Fin> {
                 }
             }
         }
+    }
+    if let Some(t) = learn_stamp(xs, ys) {
+        out.push(Fin::Learned(Op::Stamp(t)));
     }
     if let Some(t) = learn_local(xs, ys) {
         out.push(Fin::Learned(Op::Local(t)));
@@ -1675,6 +1907,65 @@ mod tests {
             let s: f64 = row.iter().map(|b| 2f64.powf(-b)).sum();
             assert!((s - 1.0).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn v5_scale_crop_dedup() {
+        // two colors -> x2; one color is rejected (identity)
+        assert_eq!(UpscaleN.apply(&g(&[&[1, 0], &[0, 2]])).unwrap(), Upscale(2).apply(&g(&[&[1, 0], &[0, 2]])).unwrap());
+        assert!(UpscaleN.apply(&g(&[&[1, 0]])).is_none());
+        assert_eq!(Dedup.apply(&g(&[&[1, 1, 2], &[1, 1, 2], &[3, 3, 4]])).unwrap(), g(&[&[1, 2], &[3, 4]]));
+        let a = g(&[&[1, 2, 3], &[4, 5, 6], &[7, 8, 9]]);
+        assert_eq!(CropCorner(0, 2, 2).apply(&a).unwrap(), g(&[&[1, 2], &[4, 5]]));
+        assert_eq!(CropCorner(3, 1, 2).apply(&a).unwrap(), g(&[&[8, 9]]));
+        assert!(CropCorner(0, 4, 1).apply(&a).is_none());
+        // 46442a0e-style rotation quad
+        assert_eq!(Mirror(5).apply(&g(&[&[8, 6], &[6, 8]])).unwrap(), g(&[&[8, 6, 6, 8], &[6, 8, 8, 6], &[6, 8, 8, 6], &[8, 6, 6, 8]]));
+    }
+
+    #[test]
+    fn v5_fill_ops() {
+        let a = g(&[&[1, 0, 0, 0], &[0, 0, 1, 0], &[0, 0, 0, 0]]);
+        // 8-connected object 1/1 spans rows 0-1, cols 0-2
+        assert_eq!(BboxFill(4).apply(&g(&[&[1, 0, 0], &[0, 1, 0]])).unwrap(), g(&[&[1, 4, 0], &[4, 1, 0]]));
+        assert_eq!(FillLines(2).apply(&a).unwrap(), g(&[&[1, 2, 0, 2], &[0, 2, 1, 2], &[2, 2, 2, 2]]));
+        assert_eq!(Swap.apply(&g(&[&[2, 4], &[4, 4]])).unwrap(), g(&[&[4, 2], &[2, 2]]));
+        assert!(Swap.apply(&g(&[&[0, 1, 2, 3]])).is_none());
+        assert_eq!(SymOr(1).apply(&g(&[&[0, 0], &[0, 0], &[3, 0]])).unwrap(), g(&[&[3, 0], &[0, 0], &[3, 0]]));
+        assert_eq!(SymOr(0).apply(&g(&[&[5, 0, 0]])).unwrap(), g(&[&[5, 0, 5]]));
+        // period 3 in columns, continued right (d8c310e9-style); period 2 rows both ways
+        assert_eq!(PeriodTile(1).apply(&g(&[&[1, 2, 2, 1, 2, 2, 1, 0, 0]])).unwrap(), g(&[&[1, 2, 2, 1, 2, 2, 1, 2, 2]]));
+        let band = g(&[&[0, 0], &[0, 0], &[1, 0], &[0, 1], &[0, 0]]);
+        assert_eq!(PeriodTile(0).apply(&band).unwrap(), g(&[&[1, 0], &[0, 1], &[1, 0], &[0, 1], &[1, 0]]));
+    }
+
+    #[test]
+    fn v5_counts_keys_stamp() {
+        let a = g(&[&[3, 3, 3, 0], &[1, 0, 2, 2], &[0, 0, 0, 3]]);
+        assert_eq!(ColorCount(0).apply(&a).unwrap(), g(&[&[3], &[2], &[1]]));
+        assert_eq!(ColorCount(3).apply(&a).unwrap(), g(&[&[2, 1]]));
+        assert!(ColorCount(0).apply(&g(&[&[0, 1, 2]])).is_none()); // tie
+        // criterion 8: the only left-right symmetric object
+        let s = g(&[&[1, 1, 0, 0], &[0, 0, 0, 2], &[0, 0, 2, 2]]);
+        assert_eq!(Select(0, 8).apply(&s).unwrap(), g(&[&[1, 1]]));
+        // key 12 recolors largest and smallest regions apart from the rest
+        let x = g(&[&[1, 1, 1, 0, 1, 0, 1, 1], &[1, 1, 1, 0, 0, 0, 0, 0]]);
+        let y = g(&[&[5, 5, 5, 0, 7, 0, 3, 3], &[5, 5, 5, 0, 0, 0, 0, 0]]);
+        let t = learn_recolor(&[x.clone()], &[&y], 0, 12).unwrap();
+        assert_eq!(Recolor(0, 12, t).apply(&x).unwrap(), y);
+        // stamp: a 2 gets a diagonal 4 cross, 1 a + of 7 (0ca9ddb6); learned once, applied elsewhere
+        let mut x = Grid::new(7, 7, 0);
+        x.set(1, 1, 2);
+        x.set(5, 5, 1);
+        let mut y = x.clone();
+        [(0, 0), (0, 2), (2, 0), (2, 2)].iter().for_each(|&(r, c)| y.set(r, c, 4));
+        [(4, 5), (6, 5), (5, 4), (5, 6)].iter().for_each(|&(r, c)| y.set(r, c, 7));
+        assert!(learn_stamp(&[x.clone()], &[&y]).is_none()); // each stamp seen once only
+        let (fx, fy) = (FlipH.apply(&x).unwrap(), FlipH.apply(&y).unwrap());
+        let t = learn_stamp(&[x.clone(), fx], &[&y, &fy]).unwrap();
+        let z = g(&[&[0, 0, 0], &[0, 2, 0], &[0, 0, 0]]);
+        assert_eq!(Stamp(t).apply(&z).unwrap(), g(&[&[4, 0, 4], &[0, 2, 0], &[4, 0, 4]]));
+        assert!(learn_stamp(&[x.clone()], &[&x]).is_none());
     }
 
     #[test]

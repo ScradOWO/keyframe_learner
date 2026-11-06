@@ -57,7 +57,7 @@ fn progs(tasks: &[Task], runs: &[&[Res]]) -> Vec<Option<Program>> {
 }
 
 fn chain(p: &Program) -> Vec<&Op> {
-    p.ops.iter().filter(|o| !matches!(o, Op::Recolor(..) | Op::Local(_))).collect()
+    p.ops.iter().filter(|o| !matches!(o, Op::Recolor(..) | Op::Local(_) | Op::Stamp(_))).collect()
 }
 
 /// "chain length 0..=4 counts; concrete 2-3-op chains in >= 3 programs (family-level)".

@@ -28,7 +28,7 @@ pub struct Library {
 
 /// Learned finishers have task-specific tables; they never enter a library.
 fn finisher(o: &Op) -> bool {
-    matches!(o, Op::Recolor(..) | Op::Local(_))
+    matches!(o, Op::Recolor(..) | Op::Local(_) | Op::Stamp(_))
 }
 
 /// Expand library ops into base ops.
