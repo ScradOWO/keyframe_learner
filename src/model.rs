@@ -323,6 +323,7 @@ impl Model {
         let mut assign = self.assign();
         let mut best: Vec<f32> = assign.iter().zip(&self.replay).map(|(&j, (h, _))| self.frames[j].data_bits(h)).collect();
         let err = self.label_bits();
+        let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
         let mut alive = vec![true; self.frames.len()];
         let mut k_alive = self.frames.len();
         let n_inputs = self.replay.len() as f32;
@@ -344,18 +345,35 @@ impl Model {
                 for &(_, a, b) in &pairs {
                     let (fa, fb) = (&self.frames[a], &self.frames[b]);
                     let m = Keyframe::merged(fa, fb);
-                    let (mut d_data, mut moves) = (0f32, Vec::new());
-                    for (t, (h, l)) in self.replay.iter().enumerate() {
-                        let (cur, bm) = (assign[t], m.data_bits(h));
-                        if cur == a || cur == b {
-                            d_data += bm - best[t]; // same label as the merge: no label change
-                            moves.push((t, bm));
-                        } else if bm < best[t] {
-                            let was_wrong = self.frames[cur].label != *l;
-                            d_data += bm - best[t] + err * ((m.label != *l) as u8 as f32 - was_wrong as u8 as f32);
-                            moves.push((t, bm));
-                        }
-                    }
+                    // Scan every replayed input, in parallel over fixed chunks (summed in chunk order: deterministic).
+                    let chunk = self.replay.len().div_ceil(threads).max(1);
+                    let (frames, replay, assign_r, best_r, m_r) = (&self.frames, &self.replay, &assign, &best, &m);
+                    let parts: Vec<(f32, Vec<(usize, f32)>)> = std::thread::scope(|sc| {
+                        let hs: Vec<_> = (0..replay.len())
+                            .step_by(chunk)
+                            .map(|lo| {
+                                sc.spawn(move || {
+                                    let (mut d, mut mv) = (0f32, Vec::new());
+                                    for t in lo..(lo + chunk).min(replay.len()) {
+                                        let (h, l) = &replay[t];
+                                        let (cur, bm) = (assign_r[t], m_r.data_bits(h));
+                                        if cur == a || cur == b {
+                                            d += bm - best_r[t]; // same label as the merge: no label change
+                                            mv.push((t, bm));
+                                        } else if bm < best_r[t] {
+                                            let was_wrong = frames[cur].label != *l;
+                                            d += bm - best_r[t] + err * ((m_r.label != *l) as u8 as f32 - was_wrong as u8 as f32);
+                                            mv.push((t, bm));
+                                        }
+                                    }
+                                    (d, mv)
+                                })
+                            })
+                            .collect();
+                        hs.into_iter().map(|h| h.join().unwrap()).collect()
+                    });
+                    let d_data: f32 = parts.iter().map(|p| p.0).sum();
+                    let moves: Vec<(usize, f32)> = parts.into_iter().flat_map(|p| p.1).collect();
                     let k = k_alive as f32;
                     let q = self.cfg.q_bits;
                     let delta = m.model_bits(q) - fa.model_bits(q) - fb.model_bits(q) + d_data + n_inputs * ((k - 1.0).log2() - k.log2());

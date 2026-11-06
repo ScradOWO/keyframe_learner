@@ -13,8 +13,16 @@
 //! Self estimate: argmax over patches of a controllability trace carried along the flow,
 //! trace_t(p) = LAMBDA * trace_{t-1}(p - flow(p)) + pmi_t(p), reset at UNMATCHED patches.
 //! LAMBDA was fixed before any evaluation was run. The raw per-frame argmax is reported too.
+//!
+//! L1b (`l1 subpixel`): the same evaluation on `SubWorld` (1-px positions, 1-3 px/step, objects straddle
+//! patches). Vision becomes per-patch block matching over pixel shifts in [-R, R]^2, quantized per axis to
+//! {0, +-1 (1-2 px), +-2 (3-4 px)}: 25 symbols + UNMATCHED. Two matchers, both fixed before any subpixel
+//! result was seen: `Sse` is L1's criterion unchanged (lowest SSE, UNMATCHED above MATCH_MSE); `Vote` picks
+//! the shift with the most pixels that agree within VOTE_TOL, UNMATCHED under VOTE_MIN of 16, so a patch that
+//! is half body and half background still gets the motion of its majority. The trace is carried by the
+//! pixel displacement, bilinearly over the up-to-4 patches the source window overlaps.
 
-use crate::pixel::{ACTIONS, CELL, NOOP, PX, Pos, World};
+use crate::pixel::{ACTIONS, CELL, NOOP, PX, Pos, Room, SubWorld, Truth, World};
 use crate::stats;
 use keyframe::model::Rng;
 
@@ -30,6 +38,98 @@ const EP_LEN: usize = 200;
 const TRAIN_EPISODES: usize = 100; // N = 20,000 random-action learning steps per training seed
 const TEST_EPISODES: usize = 10; // 2,000 test steps, fresh worlds, learning continues
 const LAMBDA: f32 = 0.8;
+// L1b settings, fixed before any subpixel result was seen.
+pub const R: isize = 4; // pixel search radius
+const VOTE_TOL: f32 = 0.05; // a pixel agrees if its 3-channel squared error (brightness-normalized) is under this
+const VOTE_MIN: usize = 8; // fewer agreeing pixels (of P*P) than this = UNMATCHED
+
+/// What vision runs on which world. `SubCoarse` = post-hoc direction-only symbols (see main).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    Cells,
+    Sub { vote: bool, coarse: bool },
+}
+
+impl Mode {
+    pub fn nf(self) -> usize {
+        match self {
+            Mode::Sub { coarse: false, .. } => 26,
+            _ => NF,
+        }
+    }
+    pub fn quant(self, d: Option<(isize, isize)>) -> u8 {
+        let Some((x, y)) = d else { return self.nf() as u8 - 1 };
+        let q = |v: isize| v.signum() * ((v.abs() + 1) / 2); // 0 -> 0, 1..2 -> 1, 3..4 -> 2
+        match self {
+            Mode::Sub { coarse: false, .. } => ((q(x) + 2) + 5 * (q(y) + 2)) as u8,
+            _ => ((x.signum() + 1) + 3 * (y.signum() + 1)) as u8, // same convention as disp()
+        }
+    }
+}
+
+/// One frame of innate vision: a flow symbol per patch and its pixel displacement (None = UNMATCHED).
+pub struct Vis {
+    pub sym: Vec<u8>,
+    pub d: Vec<Option<(isize, isize)>>,
+}
+
+pub fn see(m: Mode, prev: &[f32], next: &[f32]) -> Vis {
+    match m {
+        Mode::Cells => {
+            let sym = flow(prev, next);
+            let d = sym.iter().map(|&f| (f != UNMATCHED).then(|| (disp(f).0 * P as isize, disp(f).1 * P as isize))).collect();
+            Vis { sym, d }
+        }
+        Mode::Sub { vote, .. } => {
+            let d = flow_px(prev, next, vote);
+            Vis { sym: d.iter().map(|&d| m.quant(d)).collect(), d }
+        }
+    }
+}
+
+/// Per patch of `next`: pixel shift (dx, dy) in [-R, R]^2 it came from in `prev`, or None (UNMATCHED).
+/// Shifts are tried in order of |dx|+|dy|, and only a strictly better score replaces the best so far.
+pub fn flow_px(prev: &[f32], next: &[f32], vote: bool) -> Vec<Option<(isize, isize)>> {
+    let (a, b) = (normalized(prev), normalized(next));
+    let mut shifts: Vec<(isize, isize)> = (-R..=R).flat_map(|y| (-R..=R).map(move |x| (x, y))).collect();
+    shifts.sort_by_key(|&(x, y)| x.abs() + y.abs());
+    (0..NP * NP)
+        .map(|p| {
+            let (x0, y0) = ((p % NP * P) as isize, (p / NP * P) as isize);
+            let mut best = (f32::MAX, (0, 0));
+            for &(dx, dy) in &shifts {
+                let (sx, sy) = (x0 - dx, y0 - dy);
+                if sx < 0 || sy < 0 || sx > (PX - P) as isize || sy > (PX - P) as isize {
+                    continue;
+                }
+                let mut score = 0f32; // SSE, or minus the number of agreeing pixels
+                for y in 0..P {
+                    for x in 0..P {
+                        let i = ((y0 as usize + y) * PX + x0 as usize + x) * 3;
+                        let j = ((sy as usize + y) * PX + sx as usize + x) * 3;
+                        let e: f32 = (0..3).map(|c| (b[i + c] - a[j + c]).powi(2)).sum();
+                        score += if vote { -((e < VOTE_TOL) as u8 as f32) } else { e };
+                    }
+                }
+                if score < best.0 {
+                    best = (score, (dx, dy));
+                }
+            }
+            let ok = if vote { -best.0 >= VOTE_MIN as f32 } else { best.0 / (P * P * 3) as f32 <= MATCH_MSE };
+            ok.then_some(best.1)
+        })
+        .collect()
+}
+
+/// The patches a P x P window with top-left pixel (sx, sy) overlaps, with overlap fractions.
+pub fn overlaps(sx: isize, sy: isize) -> impl Iterator<Item = (usize, f32)> {
+    let split = |s: isize| {
+        let (q, r) = (s.div_euclid(P as isize) as usize, s.rem_euclid(P as isize) as f32 / P as f32);
+        [(q, 1.0 - r), (q + 1, r)]
+    };
+    let (xs, ys) = (split(sx), split(sy));
+    ys.into_iter().flat_map(move |(qy, wy)| xs.into_iter().map(move |(qx, wx)| (qy * NP + qx, wx * wy))).filter(|&(_, w)| w > 0.0)
+}
 
 /// Displacement (dx, dy) of flow symbol `f` (0..9).
 pub fn disp(f: u8) -> (isize, isize) {
@@ -75,12 +175,12 @@ pub fn flow(prev: &[f32], next: &[f32]) -> Vec<u8> {
 
 /// Location-invariant counts of flow given action, pooled over all patches.
 pub struct Contingency {
-    c: [[f64; NF]; ACTIONS],
+    c: Vec<Vec<f64>>, // [action][flow symbol]
 }
 
 impl Contingency {
-    pub fn new() -> Self {
-        Contingency { c: [[0.0; NF]; ACTIONS] }
+    pub fn new(nf: usize) -> Self {
+        Contingency { c: vec![vec![0.0; nf]; ACTIONS] }
     }
     pub fn learn(&mut self, a: usize, flows: &[u8]) {
         flows.iter().for_each(|&f| self.c[a][f as usize] += 1.0);
@@ -91,20 +191,19 @@ impl Contingency {
         let na: f64 = self.c[a].iter().sum();
         let cf: f64 = self.c.iter().map(|r| r[f]).sum();
         let n: f64 = self.c.iter().flatten().sum();
-        (((self.c[a][f] + 1.0) / (na + NF as f64)).log2() - ((cf + 1.0) / (n + NF as f64)).log2()) as f32
+        let nf = self.c[0].len() as f64;
+        (((self.c[a][f] + 1.0) / (na + nf)).log2() - ((cf + 1.0) / (n + nf)).log2()) as f32
     }
 }
 
-/// Carry the trace along the flow, add this frame's controllability.
-fn carry(trace: &[f32], flows: &[u8], pmi: &[f32]) -> Vec<f32> {
+/// Carry the trace along the flow (pixel displacement, bilinear over source patches), add this frame's
+/// controllability. With whole-patch shifts (the cell world) this is an exact one-patch copy.
+pub fn carry(trace: &[f32], d: &[Option<(isize, isize)>], pmi: &[f32]) -> Vec<f32> {
     (0..NP * NP)
         .map(|p| {
-            let f = flows[p];
-            let old = if f == UNMATCHED {
-                0.0
-            } else {
-                let (dx, dy) = disp(f);
-                trace[((p / NP) as isize - dy) as usize * NP + ((p % NP) as isize - dx) as usize]
+            let old = match d[p] {
+                None => 0.0,
+                Some((dx, dy)) => overlaps((p % NP * P) as isize - dx, (p / NP * P) as isize - dy).map(|(q, w)| w * trace[q]).sum(),
             };
             LAMBDA * old + pmi[p]
         })
@@ -120,7 +219,7 @@ fn near(p: usize, q: Pos) -> bool {
 }
 
 /// argmax with uniform random tie-break among (near-)equal maxima.
-fn argmax(v: &[f32], r: &mut Rng) -> usize {
+pub fn argmax(v: &[f32], r: &mut Rng) -> usize {
     let m = v.iter().cloned().fold(f32::MIN, f32::max);
     let ties: Vec<usize> = (0..v.len()).filter(|&i| v[i] >= m - 1e-6).collect();
     ties[r.below(ties.len())]
@@ -143,67 +242,96 @@ fn add(acc: &mut [(f64, usize); 6], k: usize, v: f32) {
     acc[k].1 += 1;
 }
 
-/// One episode of random actions. Always learns; scores only if `acc` is given.
-fn episode(seed: u64, cont: &mut Contingency, r: &mut Rng, mut acc: Option<&mut Acc>) {
-    let mut w = World::new(seed);
+/// What one step of an episode shows: ground truth before/after (scoring only) and what the learner computed.
+pub struct Step<'a> {
+    pub a: usize,
+    pub before: Truth,
+    pub after: Truth,
+    pub pushed: Option<usize>,
+    pub prev: &'a [f32],
+    pub next: &'a [f32],
+    pub vis: &'a Vis,
+    pub pmi: &'a [f32],
+    pub trace: &'a [f32],
+    pub trace_before: &'a [f32],
+}
+
+/// One episode of random actions in world `w`. Always learns; `score` sees every step.
+pub fn episode<W: Room>(mut w: W, m: Mode, cont: &mut Contingency, r: &mut Rng, mut score: impl FnMut(&Step, &mut Rng)) {
     let mut prev = w.frame();
     let mut trace = vec![0f32; NP * NP];
     for _ in 0..EP_LEN {
         let a = r.below(ACTIONS);
-        let (old_body, old_dis) = (w.body, w.distractors.clone());
+        let before = w.truth();
         let pushed = w.step(a);
         let next = w.frame();
-        let flows = flow(&prev, &next);
-        let pmi: Vec<f32> = flows.iter().map(|&f| cont.pmi(a, f)).collect();
-        trace = carry(&trace, &flows, &pmi);
-        cont.learn(a, &flows);
-        if let Some(acc) = acc.as_deref_mut() {
-            if a != NOOP {
-                // Ground truth below is used for scoring only.
-                acc.frames += 1;
-                let motion: Vec<f32> = flows.iter().map(|&f| if f == UNMATCHED { 0.0 } else { let (x, y) = disp(f); ((x * x + y * y) as f32).sqrt() }).collect();
-                let change: Vec<f32> = (0..NP * NP)
-                    .map(|p| {
-                        let (px, py) = (p % NP, p / NP);
-                        let row = |y: usize| ((py * P + y) * PX + px * P) * 3..((py * P + y) * PX + px * P + P) * 3;
-                        (0..P).flat_map(row).map(|i| (next[i] - prev[i]).abs()).sum()
-                    })
-                    .collect();
-                let est = [argmax(&trace, r), argmax(&pmi, r), r.below(NP * NP), argmax(&motion, r), argmax(&change, r)];
-                for (m, &e) in est.iter().enumerate() {
-                    acc.hits[m] += near(e, w.body) as usize;
-                }
-                let mut class = vec![3usize; NP * NP];
-                for &p in &w.items {
-                    class[pid(p)] = 4;
-                }
-                for p in old_dis.iter().chain(&w.distractors) {
-                    class[pid(*p)] = usize::MAX; // moving or vacated distractor cells: only the current one is scored
-                }
-                for &p in &w.blocks {
-                    class[pid(p)] = usize::MAX;
-                }
-                for &p in &w.distractors {
-                    class[pid(p)] = 2;
-                }
-                if let Some(i) = pushed {
-                    class[pid(w.blocks[i])] = 1;
-                    acc.pushes += 1;
-                }
-                if old_body != w.body {
-                    class[pid(old_body)] = 5;
-                }
-                class[pid(w.body)] = 0;
-                for p in 0..NP * NP {
-                    if (p % NP) % (NP - 1) == 0 || (p / NP) % (NP - 1) == 0 || class[p] == usize::MAX {
-                        continue; // walls and unclassified cells
-                    }
-                    add(&mut acc.pmi, class[p], pmi[p]);
-                    add(&mut acc.trace, class[p], trace[p]);
-                }
-            }
-        }
+        let vis = see(m, &prev, &next);
+        let pmi: Vec<f32> = vis.sym.iter().map(|&f| cont.pmi(a, f)).collect();
+        let new_trace = carry(&trace, &vis.d, &pmi);
+        cont.learn(a, &vis.sym);
+        score(&Step { a, before, after: w.truth(), pushed, prev: &prev, next: &next, vis: &vis, pmi: &pmi, trace: &new_trace, trace_before: &trace }, r);
+        trace = new_trace;
         prev = next;
+    }
+}
+
+/// Runs `episode` on the world kind that `m` calls for.
+pub fn episode_in(seed: u64, m: Mode, cont: &mut Contingency, r: &mut Rng, score: impl FnMut(&Step, &mut Rng)) {
+    match m {
+        Mode::Cells => episode(World::new(seed), m, cont, r, score),
+        Mode::Sub { .. } => episode(SubWorld::new(seed), m, cont, r, score),
+    }
+}
+
+/// L1's scoring of one step (ground truth used for scoring only).
+fn score(s: &Step, acc: &mut Acc, r: &mut Rng) {
+    if s.a == NOOP {
+        return;
+    }
+    let home = |v: &[Pos]| v.iter().map(|&p| Truth::home(p)).collect::<Vec<Pos>>();
+    let (old_body, old_dis) = (Truth::home(s.before.body), home(&s.before.distractors));
+    let (body, blocks, dis, items) = (Truth::home(s.after.body), home(&s.after.blocks), home(&s.after.distractors), home(&s.after.items));
+    let (prev, next, trace, pmi) = (s.prev, s.next, s.trace, s.pmi);
+    acc.frames += 1;
+    let motion: Vec<f32> = s.vis.d.iter().map(|&d| d.map_or(0.0, |(x, y)| ((x * x + y * y) as f32).sqrt())).collect();
+    let change: Vec<f32> = (0..NP * NP)
+        .map(|p| {
+            let (px, py) = (p % NP, p / NP);
+            let row = |y: usize| ((py * P + y) * PX + px * P) * 3..((py * P + y) * PX + px * P + P) * 3;
+            (0..P).flat_map(row).map(|i| (next[i] - prev[i]).abs()).sum()
+        })
+        .collect();
+    let est = [argmax(trace, r), argmax(pmi, r), r.below(NP * NP), argmax(&motion, r), argmax(&change, r)];
+    for (m, &e) in est.iter().enumerate() {
+        acc.hits[m] += near(e, body) as usize;
+    }
+    let mut class = vec![3usize; NP * NP];
+    for &p in &items {
+        class[pid(p)] = 4;
+    }
+    for p in old_dis.iter().chain(&dis) {
+        class[pid(*p)] = usize::MAX; // moving or vacated distractor cells: only the current one is scored
+    }
+    for &p in &blocks {
+        class[pid(p)] = usize::MAX;
+    }
+    for &p in &dis {
+        class[pid(p)] = 2;
+    }
+    if let Some(i) = s.pushed {
+        class[pid(blocks[i])] = 1;
+        acc.pushes += 1;
+    }
+    if old_body != body {
+        class[pid(old_body)] = 5;
+    }
+    class[pid(body)] = 0;
+    for p in 0..NP * NP {
+        if (p % NP) % (NP - 1) == 0 || (p / NP) % (NP - 1) == 0 || class[p] == usize::MAX {
+            continue; // walls and unclassified cells
+        }
+        add(&mut acc.pmi, class[p], pmi[p]);
+        add(&mut acc.trace, class[p], trace[p]);
     }
 }
 
@@ -215,27 +343,47 @@ struct SeedResult {
     pushes: usize,
 }
 
-fn run(seed: u64) -> SeedResult {
-    let mut cont = Contingency::new();
+/// L1's training phase: TRAIN_EPISODES random-action episodes. Returns the learned counts and the action stream.
+pub fn train(seed: u64, m: Mode) -> (Contingency, Rng) {
+    let mut cont = Contingency::new(m.nf());
     let mut r = Rng::new(seed.wrapping_mul(7919) + 3);
     for ep in 0..TRAIN_EPISODES {
-        episode(seed * 1000 + ep as u64, &mut cont, &mut r, None);
+        episode_in(seed * 1000 + ep as u64, m, &mut cont, &mut r, |_, _| {});
     }
+    (cont, r)
+}
+
+/// Held-out test world seeds: new layouts, body/distractor textures, background. Never used in training.
+pub fn test_seeds(seed: u64) -> impl Iterator<Item = u64> {
+    (0..TEST_EPISODES as u64).map(move |ep| 1_000_000 + seed * 1000 + ep)
+}
+
+fn run(seed: u64, m: Mode) -> SeedResult {
+    let (mut cont, mut r) = train(seed, m);
     let mut acc = Acc { hits: [0; N_METHODS], frames: 0, pmi: [(0.0, 0); 6], trace: [(0.0, 0); 6], pushes: 0 };
-    for ep in 0..TEST_EPISODES {
-        // Held-out worlds: new layouts, body/distractor textures, background. Never used in training.
-        episode(1_000_000 + seed * 1000 + ep as u64, &mut cont, &mut r, Some(&mut acc));
+    for s in test_seeds(seed) {
+        episode_in(s, m, &mut cont, &mut r, |st, r| score(st, &mut acc, r));
     }
     let mean = |v: &[(f64, usize); 6]| v.iter().map(|&(s, n)| if n == 0 { f32::NAN } else { (s / n as f64) as f32 }).collect();
     SeedResult { acc: acc.hits.iter().map(|&h| h as f32 / acc.frames as f32).collect(), pmi: mean(&acc.pmi), trace: mean(&acc.trace), frames: acc.frames, pushes: acc.pushes }
 }
 
-pub fn main(seeds: &[u64]) {
+pub fn main(seeds: &[u64], modes: &[Mode]) {
     let start = std::time::Instant::now();
+    for &m in modes {
+        report(seeds, m);
+    }
+    println!("total time {:.1}s", start.elapsed().as_secs_f32());
+}
+
+fn report(seeds: &[u64], m: Mode) {
     let rs: Vec<SeedResult> = std::thread::scope(|sc| {
-        let hs: Vec<_> = seeds.iter().map(|&s| sc.spawn(move || run(s))).collect();
+        let hs: Vec<_> = seeds.iter().map(|&s| sc.spawn(move || run(s, m))).collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    if m != Mode::Cells {
+        println!("\n## L1b, subpixel world, vision {m:?}");
+    }
     println!("L1 self-discovery. Training seeds {seeds:?}: {} random-action steps each, then {} held-out test steps (fresh worlds), learning on. mean [min,max] over seeds.", TRAIN_EPISODES * EP_LEN, TEST_EPISODES * EP_LEN);
     println!("Scored frames (action != no-op): {:?}; push frames: {:?}. Chance of 'within 1 patch' for a uniform guess ~ {:.3}.", rs.iter().map(|r| r.frames).collect::<Vec<_>>(), rs.iter().map(|r| r.pushes).collect::<Vec<_>>(), 9.0 / (NP * NP) as f32);
     println!("\n| method | self-localization accuracy (within 1 patch) |\n|---|---|");
@@ -246,7 +394,6 @@ pub fn main(seeds: &[u64]) {
     for (k, name) in CLASSES.iter().enumerate() {
         println!("| {name} | {} | {} |", stats(&rs.iter().map(|r| r.pmi[k]).collect::<Vec<_>>()), stats(&rs.iter().map(|r| r.trace[k]).collect::<Vec<_>>()));
     }
-    println!("total time {:.1}s", start.elapsed().as_secs_f32());
 }
 
 #[cfg(test)]
@@ -286,7 +433,7 @@ mod tests {
     #[test]
     fn pmi_is_zero_when_flow_ignores_action_and_positive_when_it_follows_it() {
         let mut r = Rng::new(1);
-        let (mut indep, mut dep) = (Contingency::new(), Contingency::new());
+        let (mut indep, mut dep) = (Contingency::new(NF), Contingency::new(NF));
         for _ in 0..200_000 {
             let a = r.below(ACTIONS);
             indep.learn(a, &[r.below(NF) as u8]);
@@ -309,5 +456,69 @@ mod tests {
             let n = neighbor((5, 5), a);
             assert_eq!(disp(f), (n.0 as isize - 5, n.1 as isize - 5));
         }
+    }
+
+    fn shifted(a: &[f32], dx: usize, dy: usize, r: &mut Rng) -> Vec<f32> {
+        let mut b = vec![0f32; FRAME];
+        for y in 0..PX {
+            for x in 0..PX {
+                for c in 0..3 {
+                    let src = if x >= dx && y >= dy { a[((y - dy) * PX + x - dx) * 3 + c] } else { r.uniform() };
+                    b[(y * PX + x) * 3 + c] = 0.9 * src + 0.02 * (r.uniform() - 0.5);
+                }
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn pixel_flow_recovers_a_subpatch_shift_with_both_matchers() {
+        let mut r = Rng::new(5);
+        let a = noisy_texture(&mut r);
+        let b = shifted(&a, 2, 1, &mut r);
+        for vote in [false, true] {
+            let f = flow_px(&a, &b, vote);
+            for py in 1..NP {
+                for px in 1..NP {
+                    assert_eq!(f[py * NP + px], Some((2, 1)), "vote={vote} patch ({px},{py})");
+                }
+            }
+            assert!(flow_px(&a, &a, vote).iter().all(|&d| d == Some((0, 0))));
+        }
+        let m = Mode::Sub { vote: true, coarse: false };
+        assert_eq!(m.quant(Some((2, 1))), (3 + 5 * 3) as u8);
+        assert_eq!(m.quant(Some((-3, 0))), (0 + 5 * 2) as u8);
+        assert_eq!(m.quant(None), 25);
+        assert_eq!(Mode::Sub { vote: true, coarse: true }.quant(Some((2, -1))), 2);
+    }
+
+    #[test]
+    fn vote_matcher_follows_the_majority_of_a_mixed_patch() {
+        // Patch (5,5): its left 3 columns move with a 1-px-right shift, the rest stays.
+        let mut r = Rng::new(6);
+        let a = noisy_texture(&mut r);
+        let mut b = a.clone();
+        for y in 20..24 {
+            for x in 20..23 {
+                for c in 0..3 {
+                    b[(y * PX + x) * 3 + c] = a[(y * PX + x - 1) * 3 + c];
+                }
+            }
+        }
+        // Column 23 still matches with the still hypothesis, columns 20-22 only with (1,0).
+        assert_eq!(flow_px(&a, &b, true)[5 * NP + 5], Some((1, 0)));
+        assert_eq!(flow_px(&a, &b, false)[5 * NP + 5], None, "plain SSE calls a mixed patch unmatched");
+    }
+
+    #[test]
+    fn carry_is_exact_for_whole_patches_and_bilinear_between() {
+        let mut t = vec![0f32; NP * NP];
+        t[5 * NP + 5] = 1.0;
+        let pmi = vec![0f32; NP * NP];
+        let mut d = vec![Some((0, 0)); NP * NP];
+        d[5 * NP + 6] = Some((P as isize, 0));
+        assert_eq!(carry(&t, &d, &pmi)[5 * NP + 6], LAMBDA);
+        d[5 * NP + 6] = Some((2, 0)); // half from (5,5), half from (6,5)
+        assert!((carry(&t, &d, &pmi)[5 * NP + 6] - 0.5 * LAMBDA).abs() < 1e-6);
     }
 }

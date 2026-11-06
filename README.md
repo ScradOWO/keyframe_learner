@@ -265,6 +265,33 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 - Main caveat: patches align with world cells, and the body moves exactly one patch per step, so motion is easy to estimate. This needs re-testing with sub-patch or continuous motion before it is claimed in general.
 - p(motion|action) uses plain smoothed counts, not keyframe memory. Two small discrete variables make a count table the right tool.
 
+## Agent L1b + L2 (done): realistic motion, and kinds of things (`agent/src/l2.rs`)
+
+L1b drops L1's main shortcut. In the `subpixel` world, positions have 1-px resolution, speed is 1-3 px per step, and objects straddle patch boundaries. Two motion matchers were fixed before any run: L1's SSE (sum of squared differences) and a pixel-vote matcher.
+
+| self found (within 1 patch) | seeds 1-3 | fresh 4-6 |
+|---|---|---|
+| L1 cell world (reference) | 91.8% | 93.9% |
+| subpixel, SSE matcher | **29.8%** (collapse) | 29.5% |
+| subpixel, vote matcher | **79.0%** | **80.2%** |
+| largest motion / largest pixel change | 33% / 33% | 34% / 32% |
+
+- SSE collapses because a patch that is half body and half background matches no single shift. It becomes "unmatched", which resets the trace. The vote matcher keeps most of the result, but the evidence gap shrinks: body 1.08 bits vs pushed block 0.83, against 3.05 vs 1.01 in the cell world.
+
+L2: objects by common fate (adjacent patches that keep moving together get tracked as one object). Each object gets behavioral features: controllability trace, how often it moves, P(move | no contact), P(move | contact). These are clustered without labels, with k chosen by silhouette.
+
+| | cells 1-3 | cells 4-6 | subpixel 1-3 | subpixel 4-6 |
+|---|---|---|---|---|
+| ARI, kinds from behavior | **0.69** | **0.71** | 0.36 | 0.32 |
+| ARI, kinds from color (baseline) | 0.05 | 0.14 | 0.01 | 0.00 |
+| share of self cluster that is the body | 1.00 | 1.00 | 0.29 | 0.40 |
+
+- In the cell world, it discovers "me" (purely the body) and "things that move by themselves" without labels. Appearance cannot do this, because the body's look changes every episode.
+- Pushable is not discovered as a kind. Blocks move too rarely, and they land in a "mostly still" cluster together with static items and ghost tracks.
+- Ghost tracks are a real tracker flaw. When an object's patch goes unmatched (overlap or occlusion), its track stays put on the background, and it can later take over a passing object's motion. In the subpixel world, ghosts dominate (body coverage 17-19%), so L2 fails there.
+- Things that never move are never segmented by motion (static item coverage 2-6%). Common fate cannot find them. Finding them needs appearance or contact.
+- Next: fix the tracker (carry tracks through unmatched frames, kill ghosts). Then discover pushable through interaction: the agent should push things on purpose, which is where curiosity meets L2.
+
 ## Next stages
 
 1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).

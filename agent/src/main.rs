@@ -5,9 +5,11 @@
 //! the transition's surprise in bits. Policy: the same tabular Q-learner over (cell, action) for
 //! every intrinsic reward. `cargo run --release [-- centered]` prints the results table.
 //! `cargo run --release -- l1 [fresh]` runs the L0 pixel world / L1 self-discovery experiment instead (src/l1.rs).
+//! `l1 subpixel [coarse]` runs L1b on the 1-px-position world; `l2 [fresh] [subpixel]` runs L2 (src/l2.rs).
 
 mod env;
 mod l1;
+mod l2;
 mod pixel;
 
 use env::{Env, OBS, W};
@@ -164,8 +166,14 @@ fn main() {
     let centered = std::env::args().any(|a| a == "centered");
     // `fresh`: seeds 4-6, never looked at while designing (confirmation run for post-hoc choices).
     let seeds: Vec<u64> = if std::env::args().any(|a| a == "fresh") { vec![4, 5, 6] } else { DEFAULT_SEEDS.to_vec() };
-    if std::env::args().any(|a| a == "l1") {
-        return l1::main(&seeds);
+    let arg = |s: &str| std::env::args().any(|a| a == s);
+    // `coarse`: post-hoc direction-only motion symbols (L1b), added only after seeing the pre-registered ones.
+    let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
+    if arg("l1") {
+        return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l2") {
+        return l2::main(&seeds, if arg("subpixel") { sub[1] } else { l1::Mode::Cells });
     }
     let start = std::time::Instant::now();
     let test = held_out(1_000);
