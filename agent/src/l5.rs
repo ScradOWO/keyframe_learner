@@ -321,6 +321,8 @@ pub(crate) struct Out {
     pub start: u8, // no plan at step 0: 1 no track on the object, 2 kind not learned pushable, 3 other
     pub ev: Option<[bool; 4]>, // first failed prediction / no-plan / believed-done event: [self wrong, object estimate on a distractor, distractor within 1 cell of body or object, object estimate wrong]
     pub upush: [usize; 2], // L5c arm (src/l5c.rs): optimistic pushes of the unknown-kind object, of which it moved
+    pub used: usize,       // steps taken
+    pub rejected: bool,    // arm 6 (src/l6b.rs): gave up on this object (no plan at start, or its first push failed)
 }
 
 impl Out {
@@ -367,7 +369,14 @@ pub(crate) fn replay<W: Arena>(ws: u64, acts: &[usize]) -> W {
 /// One arm on one goal. Perception and learning are the same in every arm (L1 trace, L2b tracker, L3c kinds,
 /// L4 counts); only the action choice differs. Arm 4 is L5c (src/l5c.rs): L5 plus still blobs as unknown-kind objects.
 /// Arm 5 is L5c with perception v2 (src/percept.rs): "me" from trace + learned self look, still objects by color segments.
+/// Arm 6 is L5c that tries before committing (src/l6b.rs): it gives up on the object (`Out::rejected`) when no plan
+/// exists at the start, or when its first push leaves the object in place; after one push that moved it, it is L5c.
 pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal, r: &mut Rng) -> Out {
+    run_arm_for(arm, w, mind, g, r, if W::SUB { SUB_GOAL_STEPS } else { GOAL_STEPS })
+}
+
+/// `run_arm` with a step budget.
+pub(crate) fn run_arm_for<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal, r: &mut Rng, budget: usize) -> Out {
     let mut o = Out { goals: 1, ..Default::default() };
     let mut ex = Exec { sub: W::SUB, ..Default::default() };
     let (mut obj, mut pred) = (g.obj, None::<usize>);
@@ -376,7 +385,9 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
     o.solvable = bi.is_some_and(|bi| w.oracle(bi, gcell).is_some()) as usize;
     let (mut track, mut kind, mut last_flags) = (g.track, g.kind, [false; 4]);
     let (mut unk, mut still) = (crate::l5c::Unknown::new(&mind.cx), false); // L5c only
-    for step in 0..if W::SUB { SUB_GOAL_STEPS } else { GOAL_STEPS } {
+    let mut committed = false; // arm 6: a push of this object has moved it
+    for step in 0..budget {
+        o.used = step;
         let me = if arm == 5 { mind.look.me(&mind.trace, &mind.prev) } else { argmax(&mind.trace) };
         let t0 = w.truth();
         let own0 = patch_owners(&t0);
@@ -415,7 +426,7 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
         let a = match arm {
             0 => r.below(ACTIONS),
             1 => greedy(me, obj, g.goal),
-            2 | 4 | 5 => {
+            2 | 4 | 5 | 6 => {
                 let known = kind.and_then(|k| mind.cx.pk.get(k).copied());
                 // L5c: no kind with free-push evidence yet -> unknown kind, optimistic push model (src/l5c.rs)
                 // subpixel: kinds are unreliable there (L2b ARI ~0.5), so the object's own pushes decide, from the pooled prior
@@ -423,9 +434,19 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
                 let m = if unknown { Model { p: unk.p(), ..Model::learned(&mind.cont, [(0, 0); 2]) } } else { Model::learned(&mind.cont, known.unwrap_or([(0, 0); 2])) };
                 // subpixel L5c: my body straddles up to 4 patches, so patches next to "me" are not obstacles (failed moves still mark them)
                 let mine = |p: usize| arm >= 4 && W::SUB && (p % NP).abs_diff(me % NP) <= 1 && (p / NP).abs_diff(me / NP) <= 1;
-                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && !mine(p) && track.is_none_or(|t| mind.tr.labels[p] != Some(t))).collect();
-                let s0 = ex.surprises;
+                // arm 6: the instructed target is taken to be free, and inside the ring only patches a thing fills are occupied
+                let fill = if arm == 6 { crate::l6b::filled(&mind.prev, &own) } else { Vec::new() };
+                let occ6 = |p: usize| p != g.goal && (crate::percept::ring(p) || fill[p]);
+                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && !mine(p) && track.is_none_or(|t| mind.tr.labels[p] != Some(t)) && (arm != 6 || occ6(p))).collect();
+                let (s0, pf0, was_push) = (ex.surprises, ex.push_fails, ex.pending.is_some_and(|p| p.0.push));
                 let a = ex.act(me, obj, g.goal, &occ, &m);
+                if arm == 6 && !committed {
+                    if (step == 0 && a.is_none()) || ex.push_fails > pf0 {
+                        o.rejected = true;
+                        break;
+                    }
+                    committed = was_push;
+                }
                 if let Some((s, _, _)) = ex.pending.filter(|p| unknown && a.is_some() && p.0.push && ex.wait == 0) {
                     unk.attempt(obj, s.obj, (occ[s.obj] || ex.blocked[s.obj]) as usize);
                 }
@@ -453,6 +474,7 @@ pub(crate) fn run_arm<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &Goal
         // ---- act and perceive (as in l3c::episode) ----
         mind.tr.aim = Some(aim(me, a));
         let pushed = w.step(a);
+        o.used = step + 1;
         let next = w.frame();
         let vis = see(mode::<W>(), &mind.prev, &next);
         let pmi: Vec<f32> = vis.sym.iter().map(|&f| mind.cont.pmi(a, f)).collect();

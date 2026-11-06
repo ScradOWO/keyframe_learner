@@ -574,6 +574,24 @@ Learned P(move) when free / occupied, on new seeds:
 - Shortcuts: espeak synthesis and the mel bank are copied from the parent's private audio code. Grounding counts use the teacher's word ID during teaching; recognition is tested at instruction time only.
 - The next limit is telling apart still things it has not pushed yet. That needs trying (L5c's optimism) inside instruction following, or appearance-based kind evidence.
 
+## Agent L6b (done): pick the right box by trying (`agent/src/l6b.rs`)
+
+- First a check: do looks predict kind? No. Every object gets its own random texture and base color in every world. Measured over 1000 worlds: mean color distance is 0.644 within a type and 0.644 between types. Type centroids learned from other worlds classify 24.0% correctly, below the majority guess (36.4%). So no appearance model was built, and in this world kind can only come from behavior.
+- Try before committing: for a "box" instruction, the agent test-pushes the best candidate once (free space beyond, per L4). If it moves, it plans with L5c; if not, it marks the candidate and tries the next. Ghosts are filtered with perception v2: a candidate patch must be filled by one segment. The planner also treats the target as free, and only filled patches inside the ring as occupied. Both changes were made on dev.
+- Win rule fixed in advance: box success at least +10 points over L6 on both never-seen sets (seeds 61-66), with pooled McNemar p < 0.05. Run once.
+
+| box-goal success | seeds 61-63 (299) | seeds 64-66 (292) |
+|---|---|---|
+| L6 as is | 18.1% | 14.4% |
+| **L6b, spoken word** | **36.8%** | **31.8%** |
+| kind given + L6b picking | 36.8% | 31.8% |
+| random kind | 4.0% | 2.7% |
+
+- WIN: +18.7 and +17.4 points, pooled McNemar b = 114, c = 7, p < 1e-4. "Me" goals are unchanged at 95-96%.
+- It tries about 2.1 candidates per box goal. Ending on a ghost drops from 90-98 per set to 14-15.
+- Remaining failures mostly end on a rock after the real block was rejected: the block cannot reach that target (for example, against a wall), or the self-estimate was wrong.
+- Not explained: L6's word-recognition count varies slightly between runs (860-863 of 864) even without changes. Goal results never varied.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).

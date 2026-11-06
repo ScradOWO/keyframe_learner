@@ -66,7 +66,7 @@ const P_SAY: f32 = 0.1;
 const EPS: [f32; 2] = [0.0, 0.1];
 const CURVE: [usize; 3] = [5, 20, 80];
 const WORLDS: u64 = 200;
-const GOAL_STEPS: usize = 60; // as l5's cell budget
+pub(crate) const GOAL_STEPS: usize = 60; // as l5's cell budget
 const DIST: (usize, usize) = (2, 5);
 
 // ---------------- learner side: learner state only ----------------
@@ -121,7 +121,7 @@ pub fn pmi_bind(n: &[[usize; NC]]) -> Vec<Option<usize>> {
 }
 
 /// Pushable by the kind's L4 counts (L5's rule), or no push evidence yet: then a still thing may be one.
-fn may_be_pushable(c: usize, cx: &Ctx) -> bool {
+pub(crate) fn may_be_pushable(c: usize, cx: &Ctx) -> bool {
     c == YOUNG || (c >= 3 && cx.pk.get(c - 3).is_none_or(|k| k[0].0 == 0 || (rate(k[0]) > 0.5 && rate(k[1]) < 0.5)))
 }
 
@@ -165,7 +165,7 @@ fn perceive(w: &mut World, m: &mut Mind, me: usize, a: usize) {
 
 /// Walk "me" to `goal`: BFS on the occupancy estimate plus patches my own move failed into; stop when I believe I
 /// am there. Returns true when the body truly reaches it (scoring).
-fn walk(w: &mut World, m: &mut Mind, goal: usize) -> bool {
+pub(crate) fn walk(w: &mut World, m: &mut Mind, goal: usize) -> bool {
     let (mut bumped, mut last) = (vec![false; NP * NP], None::<(usize, usize)>);
     for _ in 0..GOAL_STEPS {
         let me = argmax(&m.trace);
@@ -233,10 +233,10 @@ fn mel_bank() -> Vec<Vec<(usize, f32)>> {
         .collect()
 }
 
-type Clips = [Vec<Vec<f32>>; 4]; // per word (index = type), one feature vector per voice
+pub(crate) type Clips = [Vec<Vec<f32>>; 4]; // per word (index = type), one feature vector per voice
 
 /// Every word in every voice of `vs`, in parallel.
-fn clips(vs: &[String]) -> Clips {
+pub(crate) fn clips(vs: &[String]) -> Clips {
     let bank = mel_bank();
     let jobs: Vec<(usize, &String)> = (0..4).flat_map(|w| vs.iter().map(move |v| (w, v))).collect();
     let chunk = jobs.len().div_ceil(std::thread::available_parallelism().map_or(8, |n| n.get()));
@@ -355,15 +355,16 @@ fn run(cat: Option<usize>, typ: usize, goal: usize, ws: u64, acts: &[usize], bas
     (l5::run_arm(4, &mut w, &mut m, &g, &mut Rng::new(arm_seed)).success == 1, k)
 }
 
-struct SeedOut {
-    rows: Vec<(usize, [(bool, usize); 4])>, // (goal type, per arm)
+pub(crate) struct SeedOut {
+    pub rows: Vec<(usize, [(bool, usize); 4])>, // (goal type, per arm)
     taught: Vec<Taught>,
     major: Vec<usize>,         // per category: majority referent type (4 = none), over the teaching steps
     given: Vec<Option<usize>>, // per type: the noise-free exhaustive binding
     recog: Vec<(usize, usize)>, // per teacher: held-out clips right, total
 }
 
-fn seed_run(seed: u64, train: &Clips, test: &Clips) -> SeedOut {
+/// `l6b`: arms 1 and 2 become L6b (src/l6b.rs): spoken (eps 0) and given kind, with try-before-committing picking.
+pub(crate) fn seed_run(seed: u64, train: &Clips, test: &Clips, l6b: bool) -> SeedOut {
     let (mut cont, _) = l1::train(seed, Mode::Cells);
     let mut r = Rng::new(seed ^ 0x0013_A3F0); // same action RNG and worlds as l5fair
     let (mut km, mut m, mut cx) = (Kinds::default(), M::default(), Ctx { contextual: true, ..Default::default() });
@@ -394,9 +395,10 @@ fn seed_run(seed: u64, train: &Clips, test: &Clips) -> SeedOut {
         tr.aim = None;
         let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone(), look: Default::default() };
         let spoken = |t: &Taught| t.model.predict(clip).and_then(|id| t.bind[id]);
-        let cats = [spoken(&taught[0]), spoken(&taught[1]), given[typ], Some(rand)];
+        let cats = [spoken(&taught[0]), spoken(&taught[if l6b { 0 } else { 1 }]), given[typ], Some(rand)];
         let arm_seed = seed * 7_777 + ep * 31 + 5;
-        rows.push((typ, std::array::from_fn(|i| run(cats[i], typ, gy * NP + gx, ws, &acts, &base, arm_seed))));
+        let b = |i: usize| l6b && (i == 1 || i == 2);
+        rows.push((typ, std::array::from_fn(|i| if b(i) { crate::l6b::run(cats[i], typ, gy * NP + gx, ws, &acts, &base, arm_seed) } else { run(cats[i], typ, gy * NP + gx, ws, &acts, &base, arm_seed) })));
     }
     SeedOut { rows, taught, major, given, recog }
 }
@@ -467,7 +469,7 @@ pub fn main(new: bool) {
     );
     let mut verdict = Vec::new();
     for s in &sets {
-        let rs: Vec<SeedOut> = std::thread::scope(|sc| s.iter().map(|&x| { let (a, b) = (&train, &test); sc.spawn(move || seed_run(x, a, b)) }).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+        let rs: Vec<SeedOut> = std::thread::scope(|sc| s.iter().map(|&x| { let (a, b) = (&train, &test); sc.spawn(move || seed_run(x, a, b, false)) }).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
         verdict.push(table(s, &rs));
     }
     if new {
