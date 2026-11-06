@@ -81,27 +81,7 @@ pub(crate) fn act_greedy_q(me: usize, t: &Thing) -> (usize, usize) {
 
 /// Small 4-connected blobs of salient patches in a frame.
 pub fn blobs(frame: &[f32]) -> Vec<Vec<usize>> {
-    let f = l1::normalized(frame);
-    let mean: Vec<[f32; 3]> = (0..NP * NP)
-        .map(|p| {
-            let mut m = [0f32; 3];
-            for y in 0..P {
-                for x in 0..P {
-                    let i = ((p / NP * P + y) * crate::pixel::PX + p % NP * P + x) * 3;
-                    (0..3).for_each(|c| m[c] += f[i + c] / (P * P) as f32);
-                }
-            }
-            m
-        })
-        .collect();
-    let med: Vec<f32> = (0..3)
-        .map(|c| {
-            let mut v: Vec<f32> = mean.iter().map(|m| m[c]).collect();
-            v.sort_by(f32::total_cmp);
-            v[v.len() / 2]
-        })
-        .collect();
-    let sal: Vec<bool> = mean.iter().map(|m| (0..3).map(|c| (m[c] - med[c]).powi(2)).sum::<f32>().sqrt() > SAL).collect();
+    let sal = salient(frame);
     let mut seen = vec![false; NP * NP];
     let mut out = Vec::new();
     for p in 0..NP * NP {
@@ -129,6 +109,31 @@ pub fn blobs(frame: &[f32]) -> Vec<Vec<usize>> {
     out
 }
 
+/// Per patch: is its mean color far from the frame's median patch color?
+pub fn salient(frame: &[f32]) -> Vec<bool> {
+    let f = l1::normalized(frame);
+    let mean: Vec<[f32; 3]> = (0..NP * NP)
+        .map(|p| {
+            let mut m = [0f32; 3];
+            for y in 0..P {
+                for x in 0..P {
+                    let i = ((p / NP * P + y) * crate::pixel::PX + p % NP * P + x) * 3;
+                    (0..3).for_each(|c| m[c] += f[i + c] / (P * P) as f32);
+                }
+            }
+            m
+        })
+        .collect();
+    let med: Vec<f32> = (0..3)
+        .map(|c| {
+            let mut v: Vec<f32> = mean.iter().map(|m| m[c]).collect();
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        })
+        .collect();
+    mean.iter().map(|m| (0..3).map(|c| (m[c] - med[c]).powi(2)).sum::<f32>().sqrt() > SAL).collect()
+}
+
 /// Builds the policy's view: live tracks with their contact counts, then untracked blobs with theirs.
 pub(crate) fn belief(me: usize, tr: &Tracker, blobs: &[Vec<usize>], touch: &[(usize, usize)]) -> Belief {
     let mut foot = vec![Vec::new(); tr.tracks.len()];
@@ -143,7 +148,7 @@ fn chebyshev1(a: usize, b: usize) -> bool {
 }
 
 /// Ground-truth contact: the boxes touch or overlap. Scoring only.
-fn touching(a: Pos, b: Pos) -> bool {
+pub(crate) fn touching(a: Pos, b: Pos) -> bool {
     let (dx, dy) = (a.0.abs_diff(b.0), a.1.abs_diff(b.1));
     (dx <= CELL && dy < CELL) || (dy <= CELL && dx < CELL)
 }

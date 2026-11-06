@@ -7,13 +7,15 @@
 //! `cargo run --release -- l1 [fresh]` runs the L0 pixel world / L1 self-discovery experiment instead (src/l1.rs).
 //! `l1 subpixel [coarse]` runs L1b on the 1-px-position world; `l2 [fresh] [subpixel]` runs L2 (src/l2.rs) with the L2b tracker;
 //! `l3 [fresh] [subpixel]` runs L3, curious vs random interaction (src/l3.rs);
-//! `l3 directed` is the post-hoc contact definition; `l3b [fresh|fresh7] [subpixel]` runs L3b, kind-level curiosity (src/l3b.rs).
+//! `l3 directed` is the post-hoc contact definition; `l3b [fresh|fresh7] [subpixel]` runs L3b, kind-level curiosity (src/l3b.rs);
+//! `l3c [dev|new]` runs L3c, kind curiosity with persistent targets and detours (src/l3c.rs; dev = seeds 1-3, new = 10-15).
 
 mod env;
 mod l1;
 mod l2;
 mod l3;
 mod l3b;
+mod l3c;
 mod diag3;
 mod pixel;
 
@@ -176,6 +178,9 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l3c") {
+        return l3c::main(arg("new"));
     }
     if arg("diag3") {
         return diag3::main(&seeds);

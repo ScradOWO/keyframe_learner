@@ -347,6 +347,29 @@ This is measurement only, on seeds 1-3 in the cell world. Ground truth is used f
 - Kinds over-split for a secondary reason: short tracks are noisy and biased. A distractor's moving rate is 0.55 ± 0.25 over 5-9 frames against 0.81 ± 0.14 over 50+ frames. There are about 15 distractor tracks per episode for 3 true distractors.
 - Why directed contact works: P(move | contact) for blocks is 0.78 when directed vs 0.13 for any 8-neighbour contact. Ground truth: blocks move 74% of the time when walked into, and never when merely adjacent. 26% of pushes fail against a wall or another block.
 
+## Agent L3c (done, fails as pre-registered): fixing the stall (`agent/src/l3c.rs`)
+
+- It fixes the diagnosed causes:
+  1. it excludes its own body patches from the candidate filter, and keeps a target until walking into it or a 25-step timeout;
+  2. a track must be old enough and have at least one directed contact before it can be a target;
+  3. it takes a short path search around obstacles, and a random step when the self-estimate is weak;
+  4. MIN_OBS rises to 30.
+- Tuned on seeds 1-3. The verdict was judged once, on never-seen seeds 10-15, with the win rule fixed beforehand: L3c must find pushable on more new seeds than random AND beat random's directed block contacts on both new sets.
+
+| new seeds | policy | directed block contacts/1k | pushes/1k | self found | ARI | pushable found |
+|---|---|---|---|---|---|---|
+| 10-12 | random | 20.5 | 14.3 | 90.3% | 0.67 | **3/3** |
+| | L3c | **116.9** | 24.9 | 87.5% | 0.77 | **0/3** |
+| | L3c without fix 1 | 12.9 | 6.5 | 89.7% | 0.82 | 0/3 |
+| 13-15 | random | 19.2 | 13.9 | 87.7% | 0.68 | **3/3** |
+| | L3c | **130.5** | 24.2 | 85.7% | 0.76 | **0/3** |
+
+- Verdict: FAIL, 0/6 vs random's 6/6.
+- The behavior fix works. Target switches fall from about 44 to 6 per 100 steps, and L3c walks into blocks 5-6x as often as random. The ablation shows target persistence (fix 1) is the key.
+- More contact made discovery worse. The touched blocks form one pure cluster with P(move|contact) of only 0.17-0.21. Rarely touched blocks sit with background ghosts, so no cluster holds 70% of the blocks.
+- Suspected but not measured: blocks stuck against walls keep failing to move, so their kind stays "uncertain" and the agent keeps coming back to them.
+- The lesson: "moves when touched" is too crude a concept. Whether a block moves depends on what is behind it. The next step is L4, a world model that predicts a push's outcome from context (what is behind the object). It should also have a discovery rule that does not demand one cluster per true type.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).
