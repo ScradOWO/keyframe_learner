@@ -336,6 +336,17 @@ L3 tests a curious policy: drive toward the least-known object and touch it (con
 - Directed contact alone (pre-registered here) lets random find pushable in 2/3 and 1/3 seeds, against 0/3 with 8-neighbour contact. The feature mattered more than the policy.
 - Takeaway after L3 and L3b: two curiosity policies, each pre-registered, gave no gain over random for discovering kinds. The bottleneck looks like navigation and kind memory, not the curiosity signal. The next agent step should start with diagnosis (where curious agents stall, and why kinds over-split) before any new policy.
 
+## Agent diagnosis (done): why curious policies stall (`agent/src/diag3.rs`, `cargo run --release -- diag3`)
+
+This is measurement only, on seeds 1-3 in the cell world. Ground truth is used for diagnosis only.
+
+- Blocking is not the problem. Curious policies are blocked about as often as random (12-13% vs 14% of moves).
+- Root cause 1: targets vanish on arrival. When the body reaches a static item, that item's blob merges with the tracked body, so the "untracked blobs" filter drops it. Only 3-4% of static items stay candidates after arrival (blocks 8-22%; distractors 89-94%). The policy retargets, steps away, the item reappears, and the cycle repeats: 40-48 target switches per 100 steps, with mean pursuit streaks of 1.2-1.4 steps. This is why directed contacts with items are rare.
+- Root cause 2: about 30% of pursuit goes to background and ghost tracks (689 tracks vs 111 blocks).
+- Root cause 3: greedy navigation gets blocked by non-target items (58% of stalls), and wall hits mostly come with a wrong self-estimate (89% of wall stalls).
+- Kinds over-split for a secondary reason: short tracks are noisy and biased. A distractor's moving rate is 0.55 ± 0.25 over 5-9 frames against 0.81 ± 0.14 over 50+ frames. There are about 15 distractor tracks per episode for 3 true distractors.
+- Why directed contact works: P(move | contact) for blocks is 0.78 when directed vs 0.13 for any 8-neighbour contact. Ground truth: blocks move 74% of the time when walked into, and never when merely adjacent. 26% of pushes fail against a wall or another block.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).

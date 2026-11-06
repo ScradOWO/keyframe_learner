@@ -43,6 +43,8 @@ struct D {
     consecutive: usize,
     // stall causes on pursuing+blocked steps: [wall, item=target, item!=target, block, none][self ok, self off]
     cause: [[usize; 2]; 5],
+    arrive: [[usize; 4]; 4], // by previous target true type (block, distractor, item): [arrivals, thing still in belief, target kept, thing in a blob/track holding me]
+    arrive_why: [usize; 4], // static-item arrivals: [n, in no blob (merged >6 / not salient), blob has a tracked patch, item patch itself tracked]
     streaks: Vec<(usize, bool)>, // pursuit streaks on one target: (length, ended within 2 patches of target)
     brun: Vec<usize>,     // lengths of runs of consecutive blocked pursuing steps
     runs3: usize, // steps inside runs of >=3 consecutive blocked pursuing steps
@@ -72,7 +74,7 @@ fn run_episode(seed_w: u64, policy: usize, cont: &mut Contingency, r: &mut Rng, 
     let mut touch = vec![(0usize, 0usize); NP * NP];
     let curious = policy > 0;
     let (mut last_tgt, mut run) = (None::<(i8, usize)>, 0usize);
-    let (mut slen, mut sd) = (0usize, 0usize);
+    let (mut slen, mut sd, mut last_ty) = (0usize, 0usize, 0usize);
     let md = |me: usize, q: usize| (q % NP).abs_diff(me % NP) + (q / NP).abs_diff(me / NP);
     for _ in 0..l1::EP_LEN {
         let me = l3::argmax(&trace);
@@ -103,6 +105,30 @@ fn run_episode(seed_w: u64, policy: usize, cont: &mut Contingency, r: &mut Rng, 
                 }
             }
         };
+        let (b0, tgt_id) = (cell(t0.body), tq.map(|q| own0[q]));
+        // arrival: the previous step's target is now 4-adjacent to the body (truth). Is it still a candidate?
+        if let (Some((pid, pty)), Some(b)) = (last_tgt.map(|x| (x.0, last_ty)), &belief) {
+            let objs: Vec<Pos> = t0.blocks.iter().chain(&t0.distractors).chain(&t0.items).map(|&p| cell(p)).collect();
+            if (1..=3).contains(&pty) && pid >= 1 && (pid as usize) <= objs.len() {
+                let c = objs[pid as usize - 1];
+                if c.0.abs_diff(b0.0) + c.1.abs_diff(b0.1) == 1 {
+                    let ci = c.1 * NP + c.0;
+                    if pty == 3 {
+                        let w = &mut d.arrive_why;
+                        w[0] += 1;
+                        let blob = bl.iter().find(|bb| bb.contains(&ci));
+                        w[1] += blob.is_none() as usize;
+                        w[2] += blob.is_some_and(|bb| bb.iter().any(|&p| tr.labels[p].is_some())) as usize;
+                        w[3] += tr.labels[ci].is_some() as usize;
+                    }
+                    let x = &mut d.arrive[pty - 1];
+                    x[0] += 1;
+                    x[1] += b.things.iter().any(|t| t.foot.contains(&ci)) as usize;
+                    x[2] += (mode == 0 && tgt_id == Some(pid)) as usize;
+                    x[3] += b.things.iter().any(|t| t.foot.contains(&ci) && t.foot.contains(&me)) as usize;
+                }
+            }
+        }
         let aim = l3::aim(me, a);
         tr.aim = Some(aim);
         tr8.aim = None;
@@ -140,7 +166,7 @@ fn run_episode(seed_w: u64, policy: usize, cont: &mut Contingency, r: &mut Rng, 
         for (i, v) in [&t1.blocks, &t1.distractors, &t1.items].into_iter().enumerate() {
             d.contacts[i] += v.iter().any(|&o| touching(t1.body, o)) as usize;
         }
-        let (b0, b1) = (cell(t0.body), cell(t1.body));
+        let b1 = cell(t1.body);
         let moved_body = b0 != b1;
         let blocked = a != NOOP && !moved_body;
         d.nonnoop += (a != NOOP) as usize;
@@ -189,7 +215,6 @@ fn run_episode(seed_w: u64, policy: usize, cont: &mut Contingency, r: &mut Rng, 
             d.pursue_selfbad += selfbad as usize;
             d.pursue_blocked += blocked as usize;
             let q = tq.unwrap();
-            if policy == 2 && d.steps < 120 { eprintln!("step {} me ({},{}) true ({},{}) a {} tgt q ({},{}) id {} ty {} blocked {}", d.steps, me%NP, me/NP, home.0, home.1, a, q%NP, q/NP, id, ty, blocked); }
             if let Some((pid, pq)) = last_tgt {
                 d.consecutive += 1;
                 d.sw_true += (pid != id || (id < 0 && pq.abs_diff(q) > 0 && (pq % NP).abs_diff(q % NP) + (pq / NP).abs_diff(q / NP) > 2)) as usize;
@@ -199,6 +224,7 @@ fn run_episode(seed_w: u64, policy: usize, cont: &mut Contingency, r: &mut Rng, 
             if same { slen += 1; } else { if slen > 0 { d.streaks.push((slen, sd <= 2)); } slen = 1; }
             sd = md(me, q);
             last_tgt = Some((id, q));
+            last_ty = ty;
             if blocked {
                 let kind = if items.contains(&ahead) {
                     if own0[ahead.1 * NP + ahead.0] == id { 1 } else { 2 }
@@ -320,6 +346,17 @@ pub fn main(seeds: &[u64]) {
         let short: usize = st.iter().filter(|x| x.0 <= 3).map(|x| x.0).sum();
         let br: Vec<usize> = pool(p).iter().flat_map(|d| d.brun.iter().copied()).collect();
         println!("| {n} | {} | {:.1} | {} | {} | {} | {} | {:.1} | {} |", st.len(), tot as f64 / st.len().max(1) as f64, st[st.len() / 2].0, pct(short, tot), pct(st.iter().filter(|x| x.1).count(), st.len()), br.len(), br.iter().sum::<usize>() as f64 / br.len().max(1) as f64, br.iter().max().unwrap_or(&0));
+    }
+    println!("\n## 1a3 arrival: previous target is now 4-adjacent to the body. By its true type\n| policy | type | arrivals | still a candidate | merged with body (candidate whose footprint holds me) | kept as target |\n|---|---|---|---|---|---|");
+    for (p, n) in POL.iter().enumerate().skip(1) {
+        for (i, t) in ["block", "distractor", "static item"].iter().enumerate() {
+            let g = |k: usize| sum(p, &|d| d.arrive[i][k]);
+            println!("| {n} | {t} | {} | {} | {} | {} |", g(0), pct(g(1), g(0)), pct(g(3), g(0)), pct(g(2), g(0)));
+        }
+    }
+    for p in [1usize, 2] {
+        let g = |k: usize| sum(p, &|d| d.arrive_why[k]);
+        println!("static-item arrivals ({}): {} ; item in no blob {} ; blob holds a tracked patch {} ; item patch itself tracked {}", POL[p], g(0), pct(g(1), g(0)), pct(g(2), g(0)), pct(g(3), g(0)));
     }
     println!("\n## 1b what the pursued target truly is (nearest footprint patch owner), and blocked share per target type\n| policy | {} |\n|---|---|---|---|---|---|---|", TGT.join(" | "));
     for (p, n) in POL.iter().enumerate().skip(1) {
