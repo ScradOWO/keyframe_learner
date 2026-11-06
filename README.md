@@ -219,6 +219,18 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 - Defaults are unchanged in effect: `error_bits` 0 = log2(#labels). The merge accounting now includes captured inputs, which is more correct MDL, and val accuracy stays within noise of before.
 - GPU nondeterminism: identical encoder configs differ by up to about 1 point between runs. Differences below that are noise.
 
+## Stage 11 (done): episodic fallback closes most of the picture gap
+
+- Recognition uses keyframes. When the best symbol beats the best *other* symbol by fewer than m bits, it instead answers with the replayed episode whose sparse code overlaps the input most (1-NN in the replay buffer). This is the complementary-learning-systems split: cortex (keyframes) for clear cases, hippocampus (episodes) for close calls. The margins {0, 16, 64, 256, ∞} were fixed before any result. Val picked m = 256, the best finite margin and within 0.2 of always consulting. SupCon fonts, 3 seeds, exam run once.
+
+| exam, all classes | keyframes only | + episodes, m = 256 | % of queries routed | always episodes | 1-NN on embedding |
+|---|---|---|---|---|---|
+| pictures | 83.5 | **87.4** | 27% | 87.8 | 87.9 letters / 88.9 digits |
+| sounds | 96.2 | **96.8** | 5.5% | 96.6 | 96.4 / 97.2 |
+
+- The 4-point picture gap to 1-NN shrinks to about 1 point. Episodes are consulted on about a quarter of picture queries and 1 in 20 sound queries. That is how often the "cortex" is unsure.
+- The cost is real: the fallback needs the replay buffer, which today holds every input (the stage-3 shortcut). The memory saving of keyframes only survives if replay is pruned to the episodes that matter, for example those near decision boundaries. That is the next memory experiment.
+
 ## Benchmarks on real data (done): EMNIST handwriting and Speech Commands voices
 
 The protocol is unchanged: letters then digits, settings fixed from earlier stages (nothing re-tuned), 3 seeds, official test splits as exams. EMNIST: 500 training and 400 test images per class, image only (`emnist` mode). Speech: espeak letters, then Speech Commands v2 digits (real voices, official speaker-disjoint test, about 400 per digit), audio only (`speech` mode). The episodic fallback (stage 11) is reported over all classes, at a margin of 256 bits.
