@@ -2,6 +2,20 @@
 
 A self-growing learner whose memory works like a video codec. Concepts are stored as keyframes and experiences as deltas against them. It grows on surprise, consolidates in sleep, and grades itself in bits.
 
+## Status at a glance (2026-11-06)
+
+All numbers are exam or verdict results from settings fixed in advance, on unseen data or never-seen seeds. Negative results are kept. Details per stage are below.
+
+| track | best result so far | honest limit |
+|---|---|---|
+| Continual recognition (fonts + espeak) | no forgetting; 1 keyframe per 20-50 inputs; co-occurrence with 20 names ≈ full labels | pictures trail store-everything 1-NN by about 4 points (about 1 with the episodic fallback) |
+| Real handwriting (EMNIST) | 82.3 letters / 78.9 digits (encoder trained on letters only) | 1-NN 84.8 / 78.8; published i.i.d. CNNs about 95% |
+| Real voices (Speech Commands) | episodic fallback +12 points on raw audio | a synthetic-speech ear does not transfer to real voices |
+| Memory pruning | none of boundary / coverage / error stores beats a random sample | episodic gains need most of replay |
+| Pixel-world learner | finds itself (92-94%; 94% subpixel with perception v2), kinds by behavior, "moves unless blocked" physics, fair-test planning wins (L5c 62-71% vs greedy 55%), spoken words grounded (all 4 bound), box instructions 32-37% | 2D toy world; perception and object choice remain the bottleneck; curiosity policies never beat random at discovering kinds |
+| ARC-AGI-1 | 12.0% evaluation (0.2% at the start) with an MDL-ranked object DSL; a learned prior halves search nodes | library learning found nothing worth compressing; far from frontier systems |
+| Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
+
 ## Data
 
 - Fonts come from the system fonts plus 299 open-licensed Fontsource families: sans, serif, display, handwriting and mono. Fetch them with `python3 -I scripts/fetch_fonts.py`, which writes to `fonts/` (58 MB). That gives 244 font groups: 122 train, 61 val, 61 exam. Stages 1-7 used only the 12 system groups, so their numbers are not comparable with stage 8 onward.
