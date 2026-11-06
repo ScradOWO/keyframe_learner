@@ -39,7 +39,7 @@ const DIST: (usize, usize) = (2, 5); // target distance from the object, patches
 const MOTION_MIN: f64 = 0.25; // patches per frame an action's shift must exceed its rate under other actions by
 const ARMS: [&str; 4] = ["random", "greedy (no model)", "L5 plan (learned model)", "oracle (ground truth)"];
 
-fn shift(p: usize, (dx, dy): (isize, isize)) -> Option<usize> {
+pub(crate) fn shift(p: usize, (dx, dy): (isize, isize)) -> Option<usize> {
     let (x, y) = ((p % NP) as isize + dx, (p / NP) as isize + dy);
     (x >= 0 && y >= 0 && x < NP as isize && y < NP as isize).then(|| y as usize * NP + x as usize)
 }
@@ -264,6 +264,7 @@ pub(crate) struct Out {
     // L5 arm diagnostics for l5fair (per goal, not summed by `add`):
     pub start: u8, // no plan at step 0: 1 no track on the object, 2 kind not learned pushable, 3 other
     pub ev: Option<[bool; 4]>, // first failed prediction / no-plan / believed-done event: [self wrong, object estimate on a distractor, distractor within 1 cell of body or object, object estimate wrong]
+    pub upush: [usize; 2], // L5c arm (src/l5c.rs): optimistic pushes of the unknown-kind object, of which it moved
 }
 
 impl Out {
@@ -308,7 +309,7 @@ pub(crate) fn replay(ws: u64, acts: &[usize]) -> World {
 }
 
 /// One arm on one goal. Perception and learning are the same in every arm (L1 trace, L2b tracker, L3c kinds,
-/// L4 counts); only the action choice differs.
+/// L4 counts); only the action choice differs. Arm 4 is L5c (src/l5c.rs): L5 plus still blobs as unknown-kind objects.
 pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &mut Rng) -> Out {
     let mut o = Out { goals: 1, ..Default::default() };
     let mut ex = Exec::default();
@@ -317,6 +318,7 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
     let bi = (g.id >= 1 && (g.id as usize) <= w.blocks.len()).then(|| g.id as usize - 1);
     o.solvable = bi.is_some_and(|bi| oracle(w, bi, gcell).is_some()) as usize;
     let (mut track, mut kind, mut last_flags) = (g.track, g.kind, [false; 4]);
+    let (mut unk, mut still) = (crate::l5c::Unknown::new(&mind.cx), false); // L5c only
     for step in 0..GOAL_STEPS {
         let me = argmax(&mind.trace);
         let t0 = w.truth();
@@ -333,6 +335,10 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
                 mind.tr.labels[q].filter(|&t| !own[q] && mind.tr.tracks[t].frames <= 1 && (mind.tr.tracks[t].v.0.signum(), mind.tr.tracks[t].v.1.signum()) == d)
             };
             track = mind.tr.labels[obj].filter(|_| step == 0 && !own[obj]).or_else(|| [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().find_map(born));
+            if arm == 4 && track.is_none() {
+                // L5c: a track just born on the patch where I believe I pushed the still object
+                track = mind.tr.labels[obj].filter(|&t| !own[obj] && mind.tr.tracks[t].frames <= 1);
+            }
         }
         if kind.is_none() {
             kind = track.and_then(|t| mind.km.assign(&mind.tr.tracks[t]));
@@ -340,15 +346,27 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
         if let Some(t) = track {
             obj = observe(&mind.tr, t, obj, pred);
         }
+        if arm == 4 {
+            still |= step == 0 && track.is_none() && crate::l5c::still_object(obj, &own, &mind.tr, &mind.prev);
+            if let Some(p) = unk.resolve(obj, track.is_some(), &crate::l3::salient(&mind.prev)) {
+                obj = p; // it moved, untracked so far: it is where the push put it
+            }
+        }
         let mut push_pred = false;
         let a = match arm {
             0 => r.below(ACTIONS),
             1 => greedy(me, obj, g.goal),
-            2 => {
-                let m = Model::learned(&mind.cont, kind.and_then(|k| mind.cx.pk.get(k).copied()).unwrap_or([(0, 0); 2]));
+            2 | 4 => {
+                let known = kind.and_then(|k| mind.cx.pk.get(k).copied());
+                // L5c: no kind with free-push evidence yet -> unknown kind, optimistic push model (src/l5c.rs)
+                let unknown = arm == 4 && (track.is_some() || still) && known.is_none_or(|k| k[0].0 == 0);
+                let m = if unknown { Model { p: unk.p(), ..Model::learned(&mind.cont, [(0, 0); 2]) } } else { Model::learned(&mind.cont, known.unwrap_or([(0, 0); 2])) };
                 let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && track.is_none_or(|t| mind.tr.labels[p] != Some(t))).collect();
                 let s0 = ex.surprises;
                 let a = ex.act(me, obj, g.goal, &occ, &m);
+                if let Some((s, _, _)) = ex.pending.filter(|p| unknown && a.is_some() && p.0.push) {
+                    unk.attempt(obj, s.obj, (occ[s.obj] || ex.blocked[s.obj]) as usize);
+                }
                 // ---- failure diagnostics (ground truth, scoring only) ----
                 let at = |p: Pos| p.1 * NP + p.0;
                 let (body, tobj) = (Truth::home(t0.body), true_cell(&t0, g.id));
@@ -356,7 +374,7 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
                 let near = |q: Pos| dis.iter().any(|d| d.0.abs_diff(q.0) <= 1 && d.1.abs_diff(q.1) <= 1);
                 let flags = [me != at(body), dis.iter().any(|&d| at(d) == obj), near(body) || tobj.is_some_and(near), tobj.map(at) != Some(obj)];
                 if step == 0 && a.is_none() {
-                    o.start = if track.is_none() { 1 } else if m.p[0] <= 0.5 { 2 } else { 3 };
+                    o.start = if track.is_none() && !still { 1 } else if m.p[0] <= 0.5 { 2 } else { 3 };
                 } else if o.ev.is_none() && o.start == 0 && (ex.surprises > s0 || a.is_none()) {
                     o.ev = Some(std::array::from_fn(|i| flags[i] || last_flags[i])); // the failed step and the one before it
                 }
@@ -400,6 +418,7 @@ pub(crate) fn run_arm(arm: usize, w: &mut World, mind: &mut Mind, g: &Goal, r: &
         }
     }
     (o.plans, o.surprises, o.push_fails, o.noplan) = (ex.plans, ex.surprises, ex.push_fails, ex.noplan);
+    o.upush = [unk.tries, unk.moved];
     o
 }
 

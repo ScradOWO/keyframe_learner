@@ -59,8 +59,8 @@ pub(crate) fn fair_goal(w: &World, gr: &mut Rng) -> Option<(usize, Pos)> {
 }
 
 /// Every arm in `order` on one goal, each from a fresh clone of `base` and a replayed world. Indexed by arm.
-pub(crate) fn run_arms(ws: u64, acts: &[usize], base: &Mind, g: &Goal, order: &[usize], arm_seed: u64) -> [Out; 4] {
-    let mut out: [Out; 4] = Default::default();
+pub(crate) fn run_arms<const N: usize>(ws: u64, acts: &[usize], base: &Mind, g: &Goal, order: &[usize], arm_seed: u64) -> [Out; N] {
+    let mut out: [Out; N] = std::array::from_fn(|_| Out::default());
     for &arm in order {
         let mut w = l5::replay(ws, acts);
         let mut mind = base.clone();
@@ -69,7 +69,7 @@ pub(crate) fn run_arms(ws: u64, acts: &[usize], base: &Mind, g: &Goal, order: &[
     out
 }
 
-fn goal_of(bi: usize, (x, y): Pos, w: &World) -> Goal {
+pub(crate) fn goal_of(bi: usize, (x, y): Pos, w: &World) -> Goal {
     let b = w.blocks[bi];
     Goal { track: None, kind: None, obj: b.1 * NP + b.0, goal: y * NP + x, id: bi as i8 + 1 }
 }
@@ -89,7 +89,7 @@ pub(crate) fn mcnemar(b: usize, c: usize) -> f64 {
 /// The L5 failure bucket (index into CAUSES): no plan at start, else the first failed prediction / no-plan /
 /// believed-done event, attributed in priority order self > distractor > object estimate > model; none at all
 /// means the plan ran as predicted but out of steps.
-fn cause(o: &Out) -> usize {
+pub(crate) fn cause(o: &Out) -> usize {
     match (o.start, o.ev) {
         (s @ 1..=3, _) => s as usize - 1,
         (_, None) => 7,
@@ -100,7 +100,8 @@ fn cause(o: &Out) -> usize {
     }
 }
 
-fn seed_run(seed: u64) -> (Vec<[Out; 4]>, usize) {
+/// One seed's life and goals; every arm in `order` (indices < N) on each goal.
+pub(crate) fn seed_run<const N: usize>(seed: u64, order: &[usize]) -> (Vec<[Out; N]>, usize) {
     let (mut cont, _) = l1::train(seed, Mode::Cells);
     let mut r = Rng::new(seed ^ 0x0013_A3F0); // same action RNG and worlds as L3c / L4 / L5
     let (mut km, mut m, mut cx) = (Kinds::default(), M::default(), Ctx { contextual: true, ..Default::default() });
@@ -118,12 +119,12 @@ fn seed_run(seed: u64) -> (Vec<[Out; 4]>, usize) {
         tr.aim = None;
         assert_eq!(l5::replay(ws, &acts).truth(), w.truth(), "replay rebuilds the world");
         let base = Mind { prev, trace, tr, cont: cont.clone(), km: km.clone(), cx: cx.clone() };
-        res.push(run_arms(ws, &acts, &base, &g, &[0, 1, 2, 3], seed * 7_777 + ep * 31 + 5));
+        res.push(run_arms(ws, &acts, &base, &g, order, seed * 7_777 + ep * 31 + 5));
     }
     (res, WORLDS as usize)
 }
 
-fn pct(a: usize, b: usize) -> f32 {
+pub(crate) fn pct(a: usize, b: usize) -> f32 {
     100.0 * a as f32 / b.max(1) as f32
 }
 
@@ -167,7 +168,7 @@ pub fn main(new: bool) {
     let start = std::time::Instant::now();
     let sets: Vec<Vec<u64>> = if new { vec![vec![28, 29, 30], vec![31, 32, 33]] } else { vec![vec![1, 2, 3]] };
     println!("L5 fair re-test, cells: ground-truth goals (move a true block to an oracle-reachable cell 2-5 away), {} steps per goal; every arm from one learner snapshot; L1 training, 25 L4 worlds, then {WORLDS} goal worlds per seed.", 60);
-    let all: Vec<Vec<(Vec<[Out; 4]>, usize)>> = sets.iter().map(|s| std::thread::scope(|sc| s.iter().map(|&x| sc.spawn(move || seed_run(x))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())).collect();
+    let all: Vec<Vec<(Vec<[Out; 4]>, usize)>> = sets.iter().map(|s| std::thread::scope(|sc| s.iter().map(|&x| sc.spawn(move || seed_run::<4>(x, &[0, 1, 2, 3]))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())).collect();
     let t: Vec<_> = sets.iter().zip(&all).map(|(s, rs)| table(s, rs)).collect();
     if new {
         // Pre-registered (module doc).

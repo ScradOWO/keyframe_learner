@@ -31,7 +31,7 @@ use keyframe::model::Rng;
 const EPISODES: usize = 25; // L3 phase per policy: 25 x 200 = 5,000 steps in fresh worlds
 pub(crate) const EPS: f32 = 0.2; // random-action probability of the curious policy (unsticks greedy navigation)
 const SAL: f32 = 0.3; // saliency: distance of a patch's mean color to the median patch color, brightness-normalized units
-const MAX_THING: usize = 6; // blobs larger than this many patches are not things
+pub(crate) const MAX_THING: usize = 6; // blobs larger than this many patches are not things
 
 /// Expected compression progress (bits) from one more contact outcome, Laplace estimator, k moves in n contacts.
 pub fn progress(n: usize, k: usize) -> f32 {

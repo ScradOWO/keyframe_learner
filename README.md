@@ -436,6 +436,26 @@ Learned P(move) when free / occupied, on new seeds:
 - When L5 does have a plan at goal time (133 goals, a post-hoc subset), it beats greedy, 72% vs 56%. So the earlier L5 "win" came from sampling goals among objects it already knew, not from better planning.
 - The lesson: the learner cannot plan with things it has never seen move. Still objects need a representation the planner can use. That is the same gap as L2 (common fate never segments static things).
 
+## Agent L5c (done): planning with still objects, fair win (`agent/src/l5c.rs`)
+
+- The fix for L5's failure: still salient blobs become candidate objects with an "unknown" kind. They come from appearance, using learner state only, excluding the view's outer ring (L4's fixed room prior), the body and tracked patches, with size ≤ 6.
+- Unknown-kind objects are planned optimistically. The push-outcome prior is the pooled Laplace rate over all learned push counts (Beta strength 2), updated by the object's own push outcomes. A push is planned if mean + 1 sd > 0.5. After a push, the object becomes known (it moved) or more likely static (replan).
+- Fair protocol, as in l5fair: arm-independent ground-truth goals, the same learner snapshot per arm, 60 steps, paired McNemar. Iterated on dev seeds 1-3 only: the first version reached 23.8% on dev, until wall-adjacent blocks were no longer merged into the wall blob. Verdict on never-seen seeds 34-39, run once.
+
+| goal success | seeds 34-36 (576) | seeds 37-39 (576) |
+|---|---|---|
+| random | 0.7% | 0.7% |
+| greedy, no model | 55.2% | 54.2% |
+| L5 | 11.8% | 12.8% |
+| **L5c** | **61.6%** | **70.5%** |
+| oracle | 100% | 100% |
+
+- McNemar L5c vs greedy: b = 107, c = 70 (p = 0.0066); b = 128, c = 34 (p < 1e-4); pooled b = 235, c = 104 (p < 1e-4). The pre-registered win is met on both sets.
+- Against L5: pooled b = 622, c = 3.
+- About 70% of optimistic pushes on unknown objects move them, so curiosity-like trying turns unknown things into known kinds fast.
+- Remaining failures: "no plan at start" from the learner's own occupancy or self-estimate (44-51% of failures), no blob on the object (12-19%), self-estimate errors (12-15%), and distractor interference (11-15%). The next limit is perception, not physics or planning.
+- What this is: a learner that found itself, objects and push physics from raw pixels, and now plans multi-step pushes toward its own goals, beating a strong model-free baseline under a fair, paired, pre-registered test. It is still a 2D toy world with grid-aligned motion.
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).
