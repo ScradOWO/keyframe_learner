@@ -768,9 +768,10 @@ Learned P(move) when free / occupied, on new seeds:
 
 ## Next stages
 
-1. Close the 4-point image gap to 1-NN with held-out (prequential) acceptance in sleep, so merges are judged on generalization (see stage 10).
-2. Continual encoder learning: re-encode memory during sleep, so keyframes don't go stale.
-3. A matched-prototype ablation: per-class k-means with the same K versus MDL sleep.
-4. A teacher loop. Scripted first. Then Opus writes the syllabus, Haiku makes open-ended lessons, and code grades fixed-label lessons. Curiosity picks the next lesson.
-5. A shared concept layer: 7, ७ and "seven" in several languages bind to one concept.
-6. Fast and slow memory tiers (Nested Learning), recursive "thinking" passes (TRM), and an outer self-improvement loop on val.
+Done since this list was first written: a teacher loop (L7/L7b: Haiku lessons, one Opus revision) and a shared concept layer (stage 12).
+
+1. U1-U5, one learned core instead of hand modules: a small predictive world model (recurrent net, trained only on the agent's own life plus teacher words) that predicts frames, push outcomes and the next teacher word. U1: does it match L4 + L8 physics? U2: sleep replays keyframes into it (forgetting vs plain online). U3: planning inside the model vs BFS. U4: naming and two-word phrases as word prediction. U5: curiosity as learning progress.
+2. Agent L9: pick the box by planning (box goals 35-41% vs 62-85% when the object is handed over).
+3. L8 fix: keep L4's own "did it move" decision; redo the prediction verdict on new seeds.
+4. Recognition: held-out acceptance in sleep; continual encoder learning; matched k-means ablation.
+5. ARC: generalization (dev fold only +2 in v5) and ranking precision (177 fit, 61 right).
