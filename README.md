@@ -219,6 +219,35 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 - Defaults are unchanged in effect: `error_bits` 0 = log2(#labels). The merge accounting now includes captured inputs, which is more correct MDL, and val accuracy stays within noise of before.
 - GPU nondeterminism: identical encoder configs differ by up to about 1 point between runs. Differences below that are noise.
 
+## Benchmarks on real data (done): EMNIST handwriting and Speech Commands voices
+
+The protocol is unchanged: letters then digits, settings fixed from earlier stages (nothing re-tuned), 3 seeds, official test splits as exams. EMNIST: 500 training and 400 test images per class, image only (`emnist` mode). Speech: espeak letters, then Speech Commands v2 digits (real voices, official speaker-disjoint test, about 400 per digit), audio only (`speech` mode). The episodic fallback (stage 11) is reported over all classes, at a margin of 256 bits.
+
+EMNIST, end state (letters / digits, %):
+
+| features | keyframe after sleep | + episodes (all) | 1-NN | class mean | MLP (letters kept / digits) |
+|---|---|---|---|---|---|
+| raw pixels | 55.5 / 65.9 | 72.9 | 74.2 / 74.8 | 48.7 / 59.5 | 4.3 / 96.1 |
+| **SupCon encoder (letters only)** | **82.3 / 78.9** | 83.2 | 84.8 / 78.8 | 84.0 / 71.1 | 12.9 / 96.7 |
+| SimCLR encoder (no labels) | 74.0 / 80.3 | 80.6 | 81.3 / 78.3 | 68.8 / 79.4 | 11.7 / 97.2 |
+
+- The learned encoder adds about 27 points on letters over raw. Digits transfer: an encoder trained only on handwritten letters gives 78.9% on handwritten digits it never saw, matching 1-NN.
+- The keyframe memory stays within about 2.5 points of 1-NN with far less memory. The MLP keeps only 4-13% of letters after learning digits.
+- For context, published i.i.d. CNNs reach about 95% on EMNIST letters. This setting is harder: continual, a frozen encoder, 500 per class, and 36 mixed classes where O/0, I/L/1 and 5/S collide (the top confusions).
+
+Speech Commands, real voices (synthetic letters / real digits, %):
+
+| features | keyframe after sleep | + episodes (all) | 1-NN | MLP (letters kept / digits) |
+|---|---|---|---|---|
+| raw log-mel | 84.4 / 63.2 | 82.6 | 95.5 / 76.7 | 0.0 / 84.4 |
+| encoder trained on synthetic letters | 96.3 / 62.6 | 77.4 | 98.0 / 66.7 | 0.7 / 78.9 |
+
+- Synthetic-to-real transfer fails for the encoder. An ear trained on robotic letters does not help on real voices: 1-NN on real digits falls from 76.7 (raw) to 66.7.
+- Real voices are hard for prototypes. Keyframes reach 62-63% on digits against 1-NN's 67-77%. This is where the episodic fallback matters most: it adds 12 points over keyframes alone on raw audio (70.5 to 82.6 over all classes).
+- The MLP learns real digits well (84%) but forgets every letter (0%).
+
+Across all three benchmarks, the episodic fallback helps most when keyframes are weak. On EMNIST it adds +14 raw and +2 with the encoder; on raw speech it adds +12.
+
 ## Agent A (done): curiosity in a grid world (`agent/`)
 
 - A 15x15 grid with rooms and 147 reachable cells. It has a "noisy TV" region of 16 cells whose colors re-randomize every step, and a switch that toggles a lamp in another room. The agent sees a 5x5 egocentric one-hot view and has 4 actions.
