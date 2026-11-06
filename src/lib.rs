@@ -4,5 +4,6 @@
 pub mod audio;
 pub mod baseline;
 pub mod data;
+pub mod emnist;
 pub mod encoder;
 pub mod model;

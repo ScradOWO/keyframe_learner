@@ -142,9 +142,114 @@ pub fn load(grade: &Grade) -> Vec<Sample> {
     })
 }
 
+/// Training and exam clips kept per digit (subsample for sleep and 1-NN cost; exam takes up to this many).
+pub const SC_TRAIN_PER_CLASS: usize = 500;
+pub const SC_TEST_PER_CLASS: usize = 400;
+
+/// Mono 16-bit PCM WAV -> samples in [-1,1] and the sample rate.
+fn read_wav(path: &std::path::Path) -> Option<(Vec<f32>, u32)> {
+    let b = std::fs::read(path).ok()?;
+    if b.len() < 44 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        return None;
+    }
+    let rate = u32::from_le_bytes([b[24], b[25], b[26], b[27]]);
+    let (chans, bits) = (u16::from_le_bytes([b[22], b[23]]), u16::from_le_bytes([b[34], b[35]]));
+    if chans != 1 || bits != 16 {
+        return None;
+    }
+    let at = b.windows(4).position(|w| w == b"data")? + 8;
+    Some((b[at..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect(), rate))
+}
+
+/// Linear-interpolation resample to RATE (features() and the mel bank assume RATE).
+fn resample(x: &[f32], from: u32) -> Vec<f32> {
+    let n = (x.len() as f64 * RATE as f64 / from as f64) as usize;
+    (0..n)
+        .map(|i| {
+            let t = i as f64 * from as f64 / RATE as f64;
+            let (j, f) = (t as usize, (t - t.floor()) as f32);
+            let a = x[j.min(x.len() - 1)];
+            a + (x[(j + 1).min(x.len() - 1)] - a) * f
+        })
+        .collect()
+}
+
+/// Google Speech Commands v2: real voices saying "zero".."nine" (extracted to datasets/speech_commands/).
+/// Official speaker-disjoint split: testing_list -> "exam:", validation_list -> "val:", the rest -> "train:".
+/// Group = split prefix + speaker id (the filename part before "_nohash_").
+pub fn load_speech_commands(grade: &Grade, seed: u64) -> Vec<Sample> {
+    const WORDS: [&str; 10] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("datasets/speech_commands");
+    let list = |f: &str| -> std::collections::HashSet<String> {
+        std::fs::read_to_string(root.join(f)).unwrap_or_else(|e| panic!("{f}: {e}")).lines().map(String::from).collect()
+    };
+    let (test, val) = (list("testing_list.txt"), list("validation_list.txt"));
+    let bank = mel_bank();
+    let mut jobs: Vec<(usize, String, &str)> = Vec::new(); // (class, relative path, split)
+    for (c, w) in WORDS.iter().enumerate() {
+        let mut files: Vec<String> = std::fs::read_dir(root.join(w)).unwrap_or_else(|e| panic!("{w}: {e}")).flatten().map(|e| format!("{w}/{}", e.file_name().to_string_lossy())).collect();
+        files.sort(); // read_dir order is filesystem-dependent; sort so seeds reproduce
+        let mut r = crate::model::Rng::new(seed ^ (c as u64 + 0x5C));
+        for i in (1..files.len()).rev() {
+            files.swap(i, r.below(i + 1));
+        }
+        let (mut ntr, mut nte) = (0, 0);
+        for f in files {
+            let split = if test.contains(&f) { "exam" } else if val.contains(&f) { "val" } else { "train" };
+            let cap = if split == "exam" { SC_TEST_PER_CLASS } else { SC_TRAIN_PER_CLASS };
+            let n = if split == "exam" { &mut nte } else { &mut ntr };
+            if *n < cap {
+                *n += 1;
+                jobs.push((c, f, split));
+            }
+        }
+    }
+    let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let chunk = jobs.len().div_ceil(threads);
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = jobs
+            .chunks(chunk)
+            .map(|part| {
+                let (bank, root) = (&bank, &root);
+                sc.spawn(move || {
+                    part.iter()
+                        .filter_map(|(c, f, split)| {
+                            let (x, rate) = read_wav(&root.join(f))?;
+                            let speaker = f.split('/').nth(1)?.split("_nohash_").next()?;
+                            Some(Sample { px: features(&resample(&x, rate), bank)?, label: grade.first_label + c, group: format!("{split}:{speaker}") })
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs datasets/speech_commands: cargo test --release -- --ignored speech_commands --nocapture
+    #[test]
+    #[ignore]
+    fn speech_commands_loads_split_by_speaker() {
+        let v = load_speech_commands(&crate::data::grades()[1], 0);
+        let count = |p: &str| v.iter().filter(|s| s.group.starts_with(p)).count();
+        println!("clips: train {} val {} exam {}", count("train:"), count("val:"), count("exam:"));
+        assert!(count("exam:") > 3000 && count("train:") + count("val:") > 4000);
+        let spk = |p: &str| v.iter().filter(|s| s.group.starts_with(p)).map(|s| s.group.split(':').nth(1).unwrap()).collect::<std::collections::HashSet<_>>();
+        assert!(spk("exam:").is_disjoint(&spk("train:")), "official split must be speaker-disjoint");
+        assert!(v.iter().all(|s| (26..36).contains(&s.label) && s.px.len() == DIM));
+    }
+
+    #[test]
+    fn resample_keeps_endpoints_and_length_ratio() {
+        let x: Vec<f32> = (0..1600).map(|i| i as f32 / 1600.0).collect();
+        let y = resample(&x, 16000);
+        assert_eq!(y.len(), (1600.0 * RATE / 16000.0) as usize);
+        assert!((y[0] - x[0]).abs() < 1e-6 && (y[y.len() - 1] - x[x.len() - 1]).abs() < 2e-3);
+    }
 
     #[test]
     fn fft_finds_pure_tone() {

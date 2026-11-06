@@ -127,7 +127,16 @@ pub enum Split {
 }
 
 /// Whole groups (font families, speakers) go to one split: sorted index i -> i%4==1 exam, i%4==3 val, else train.
+/// A group named "train:...", "val:..." or "exam:..." has a fixed split instead (official benchmark splits).
 pub fn split_of(groups: &[String], g: &str) -> Split {
+    if let Some((p, _)) = g.split_once(':') {
+        match p {
+            "train" => return Split::Train,
+            "val" => return Split::Val,
+            "exam" => return Split::Exam,
+            _ => {}
+        }
+    }
     match groups.iter().position(|x| x == g).map(|i| i % 4) {
         Some(1) => Split::Exam,
         Some(3) => Split::Val,

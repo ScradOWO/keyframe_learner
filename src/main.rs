@@ -16,6 +16,8 @@
 //!           (add `nonameloss` to train the encoder on co-occurrence only).
 //!   qimg=X  q_bits for the image memory only (default: Config::q_bits)
 //!   errbits=X  bits per wrong label in sleep's MDL (0 = log2(#labels); larger = discriminative sleep)
+//!   emnist  real handwriting (EMNIST letters then digits, official test split as exam), image only
+//!   speech  real voices: espeak letters, then Speech Commands digits (official speaker-disjoint test), audio only
 
 use keyframe::{audio, baseline, data, encoder, model};
 
@@ -26,6 +28,8 @@ use std::time::Instant;
 
 const MLP_EPOCHS: usize = 15;
 const SWEEP_SEEDS: u64 = 2;
+/// Margins (bits) below which recognition consults episodic memory; fixed before any result was seen.
+const EPISODE_MARGINS: [f32; 5] = [0.0, 16.0, 64.0, 256.0, f32::INFINITY];
 
 type Set = (&'static str, Vec<Vec<Sample>>, usize, Vec<String>);
 
@@ -203,7 +207,22 @@ fn run(seed: u64, cfg: Config, grades: &[Grade], sets: &[Set], eval: Split, name
                     }
                 }
             }
-            out.push((format!("g{gi} picture->sound after {phase}"), match_picture_to_sound(&mods[0], &mods[1], gi, eval, &mut rng)));
+            if mods.len() > 1 {
+                out.push((format!("g{gi} picture->sound after {phase}"), match_picture_to_sound(&mods[0], &mods[1], gi, eval, &mut rng)));
+            }
+            // Keyframes + episodic fallback for close calls (final grade, after sleep, reference runs only).
+            if with_baselines && phase == "sleep" && gi + 1 == grades.len() {
+                for m in &mods {
+                    let test: Vec<&Sample> = (0..grades.len()).flat_map(|ei| m.split(ei, eval)).collect();
+                    for margin in EPISODE_MARGINS {
+                        let preds: Vec<(Option<usize>, bool)> = test.iter().map(|s| m.kf.predict_with_episodes(&s.px, margin)).collect();
+                        let acc = preds.iter().zip(&test).filter(|((p, _), s)| *p == Some(s.label)).count() as f32 / test.len().max(1) as f32 * 100.0;
+                        let routed = preds.iter().filter(|(_, e)| *e).count() as f32 / test.len().max(1) as f32 * 100.0;
+                        out.push((format!("g{gi} {} all keyframe+episodes m={margin}", m.name), acc));
+                        out.push((format!("g{gi} {} all % routed to episodes m={margin}", m.name), routed));
+                    }
+                }
+            }
         }
     }
 
@@ -264,7 +283,7 @@ fn embed_sets(sets: &[Set], eval: Split, feat: Features, center: bool, named_k: 
     let t = Instant::now();
     let encs: Vec<encoder::Encoder> = match feat {
         Features::Cooccurrence => {
-            assert_eq!((sets[0].0, sets[1].0), ("image", "audio"));
+            assert!(sets.len() == 2 && (sets[0].0, sets[1].0) == ("image", "audio"), "cooc needs both image and audio (not available with emnist)");
             let (li, la) = (letters("image"), letters("audio"));
             let (ni, na) = named_k.map_or((Vec::new(), Vec::new()), |k| (named(&li, k, seed), named(&la, k, seed)));
             let (ie, ae, loss) = encoder::train_cooccurrence(&li, &la, &ni, &na, seed).expect("encoder training failed");
@@ -348,14 +367,24 @@ fn main() {
     let cfg0 = Config { error_bits, ..Config::default() };
     let mode = args
         .iter()
-        .find(|a| !["enc", "ssl", "nohead", "cooc", "center", "nonameloss"].contains(&a.as_str()) && !a.starts_with("names=") && !a.starts_with("qimg=") && !a.starts_with("errbits="))
+        .find(|a| !["enc", "ssl", "nohead", "cooc", "center", "nonameloss", "emnist", "speech"].contains(&a.as_str()) && !a.starts_with("names=") && !a.starts_with("qimg=") && !a.starts_with("errbits="))
         .cloned()
         .unwrap_or_else(|| "1".into());
     let grades = data::grades();
-    let raw: Vec<Set> = [
-        ("image", grades.iter().map(data::load).collect::<Vec<_>>(), PIXELS),
-        ("audio", grades.iter().map(audio::load).collect::<Vec<_>>(), audio::DIM),
-    ]
+    let sources: Vec<(&'static str, Vec<Vec<Sample>>, usize)> = if flag("emnist") {
+        // Real handwriting benchmark: letters then digits, image only (EMNIST has no audio).
+        let split = |gi: usize| if gi == 0 { "letters" } else { "digits" };
+        vec![("image", grades.iter().enumerate().map(|(gi, g)| keyframe::emnist::load(split(gi), g, 0)).collect(), PIXELS)]
+    } else if flag("speech") {
+        // Real voices: synthetic letters (grade 0), then Speech Commands digits (grade 1), audio only.
+        vec![("audio", vec![audio::load(&grades[0]), audio::load_speech_commands(&grades[1], 0)], audio::DIM)]
+    } else {
+        vec![
+            ("image", grades.iter().map(data::load).collect::<Vec<_>>(), PIXELS),
+            ("audio", grades.iter().map(audio::load).collect::<Vec<_>>(), audio::DIM),
+        ]
+    };
+    let raw: Vec<Set> = sources
     .into_iter()
     .map(|(n, s, d)| {
         let g = groups_of(&s);

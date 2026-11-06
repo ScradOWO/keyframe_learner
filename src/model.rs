@@ -232,6 +232,39 @@ impl Model {
         self.nearest(&h).map(|(j, _)| self.frames[j].label)
     }
 
+    /// Recognition with an episodic fallback (complementary learning systems): answer from keyframes when
+    /// the best label beats the best *other* label by at least `margin_bits`; otherwise answer with the
+    /// replayed episode whose sparse code overlaps x's the most (1-NN in the replay buffer).
+    /// Returns (label, whether episodic memory was consulted). margin_bits = 0 never consults it;
+    /// f32::INFINITY always does.
+    pub fn predict_with_episodes(&self, x: &[f32], margin_bits: f32) -> (Option<usize>, bool) {
+        let h = self.expand(x);
+        let mut best: Vec<(f32, usize)> = self.frames.iter().map(|f| (f.data_bits(&h), f.label)).collect();
+        best.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let Some(&(b0, l0)) = best.first() else { return (None, false) };
+        let rival = best.iter().find(|(_, l)| *l != l0).map_or(f32::INFINITY, |(b, _)| *b);
+        if rival - b0 >= margin_bits || self.replay.is_empty() {
+            return (Some(l0), false);
+        }
+        let overlap = |a: &[u32], b: &[u32]| -> usize {
+            let (mut i, mut j, mut n) = (0, 0, 0);
+            while i < a.len() && j < b.len() {
+                match a[i].cmp(&b[j]) {
+                    std::cmp::Ordering::Less => i += 1,
+                    std::cmp::Ordering::Greater => j += 1,
+                    std::cmp::Ordering::Equal => {
+                        n += 1;
+                        i += 1;
+                        j += 1;
+                    }
+                }
+            }
+            n
+        };
+        let nn = self.replay.iter().max_by_key(|(r, _)| overlap(&h, r)).map(|(_, l)| *l);
+        (nn, true)
+    }
+
     /// Best cosine between x and any keyframe of `label` (0 if none).
     pub fn similarity_to(&self, x: &[f32], label: usize) -> f32 {
         let h = self.expand(x);
@@ -451,6 +484,21 @@ mod tests {
         assert!(m.surprise(&probe, 0) < m.surprise(&probe, 1), "wrong label costs extra bits");
         assert_eq!(m.predict(&blob(&mut r, &a)), Some(0));
         assert_eq!(m.predict(&blob(&mut r, &b)), Some(1));
+    }
+
+    #[test]
+    fn episodic_fallback_routes_only_close_calls() {
+        let mut m = Model::new(Config::default(), 784, 1);
+        let mut r = Rng::new(11);
+        let (a, b) = halves();
+        for _ in 0..10 {
+            m.learn(&blob(&mut r, &a), 0);
+            m.learn(&blob(&mut r, &b), 1);
+        }
+        let x = blob(&mut r, &a);
+        assert_eq!(m.predict_with_episodes(&x, 0.0), (Some(0), false), "margin 0 never consults episodes");
+        assert_eq!(m.predict_with_episodes(&x, f32::INFINITY), (Some(0), true), "infinite margin always does, and 1-NN agrees here");
+        assert_eq!(m.predict_with_episodes(&x, 0.0).0, m.predict(&x));
     }
 
     #[test]
