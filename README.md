@@ -13,9 +13,10 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
 | Real voices (Speech Commands) | episodic fallback +12 points on raw audio | a synthetic-speech ear does not transfer to real voices |
 | Memory pruning | none of boundary / coverage / error stores beats a random sample | episodic gains need most of replay |
 | Pixel-world learner | finds itself (92-94%; 94% subpixel with perception v2), kinds by behavior, "moves unless blocked" physics, fair-test planning wins (L5c 62-71% vs greedy 55%), spoken words grounded (all 4 bound), box instructions 32-37% | 2D toy world; perception and object choice remain the bottleneck; curiosity policies never beat random at discovering kinds |
-| ARC-AGI-1 | 12.0% evaluation (0.2% at the start) with an MDL-ranked object DSL; a learned prior halves search nodes | library learning found nothing worth compressing; far from frontier systems |
+| ARC-AGI-1 | 15.2% evaluation (0.2% at the start; 12.0% in v2) with an MDL-ranked object DSL plus 10 op families and 3 variants picked from training failures; a learned prior halves search nodes | most new solves are on the training folds the ops were picked from (dev fold +2); library learning still finds nothing worth compressing; far from frontier systems |
 | Claude teacher (Haiku, medium effort) | free English from Haiku grounded from text; after one Opus-revised lesson, "me" instructions 84-94% (from 42-46%), box at parity with scripted words | first lessons failed the pre-registered bar; text tokens, not speech |
 | Concepts across scripts and languages | never-shown pairings (७ → "seven") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
+| New physics, found alone (L8 momentum world) | learns "a pushed block slides until something stops it" from its own observations: 86-88% of held-out slides predicted (L4: 0%); planning with it 84-85% vs unchanged L4 model 79-81% vs greedy 77-78% (paired wins) | the "no harm in the old world" check failed by 0.1 point (-2.1 vs a 2-point limit); two momentum-only planner settings were needed on dev |
 | Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
 
 ## Data
@@ -654,6 +655,38 @@ Learned P(move) when free / occupied, on new seeds:
 - v1's "me" success varies a lot across seed sets (24-28% vs 42-46%), so single-set numbers here carry real noise. Box success is capped by L6b's picking (34-41%), not by language.
 - Caveat: the head teacher (Opus) knew what kind of instruction would follow, though not its words. That is what a teacher does, but it means the gain is teaching to the test domain, not open-ended language learning.
 
+## Agent L8 (done, half win): momentum world (`agent/src/l8.rs`, `cargo run --release -- l8 [new]`)
+
+- One new law, behind a flag (`World::slide`): a pushed block slides on in the push direction until a wall, a static item or another block stops it, instead of moving one cell. Everything else is the cell world. The default world is unchanged; all earlier modes print identical results.
+- The learner is not told. After a push that went through (something, me, moved into the object's patch), it looks along the push line for the first patch that now looks like the object did. That is where the object went. It counts, past the first patch, "went on one more patch" vs "stopped", by whether the next patch is free or occupied in L4's occupancy estimate. That is the same contingency as L4, asked again at every patch. In the cell world it learns P(go on) ≈ 0, which is L4's one-cell rule. Nothing about sliding is coded.
+- A, prediction: L4 unchanged vs L4 + "go on", counts from even episodes of the 25-world L4 life, scored on odd episodes, on contacts with true blocks.
+- B, planning: the L5c fair protocol (arm-independent ground-truth goals with a sliding oracle, one learner snapshot per arm, 60 steps, paired McNemar). L8 = L5c whose planner also uses the learned P(go on), and which looks for the object at the predicted stop (the tracker cannot follow a jump of more than one patch).
+- Two momentum-only settings were fixed on dev 1-3 and apply to L5c and L8 alike. Optimism is mean + 2 sd: with + 1 sd, both arms called 84% of dev goals "not pushable", because blocks end up stuck on walls and the pooled prior drops. The planner uses L6b's occupancy: with L4's, salient floor and distractors stopped predicted slides early. The first observation rule (flow: "something arrived") was too noisy and was replaced on dev by the look-alike rule.
+- Win rules fixed in advance. A: on both new sets, L8 beats L4 given that the block moved (momentum), and in the cell world stays within 2 points of L4 on all held-out block contacts. B: L8 beats L5c and greedy on both sets, pooled McNemar p < 0.05 against each. Verdict on never-seen seeds 67-72, run once.
+
+| A: held-out block contacts, displacement correct | seeds 67-69 | seeds 70-72 |
+|---|---|---|
+| momentum, given it moved: L4 / **L8** | 54.3% / **93.5%** (46) | 23.8% / **90.5%** (42) |
+| momentum, given it moved ≥ 2 cells: L4 / L8 | 0% / 85.7% (21) | 0% / 87.5% (32) |
+| momentum, all contacts: L4 / L8 | 93.3% / 88.6% (404) | 72.4% / 65.0% (123) |
+| cells, all contacts: L4 / L8 | 97.6% / 95.9% (753) | 95.9% / 93.8% (483) |
+| learned P(go on), still things, next free / occupied | 0.99 / 0.11 | 0.99 / 0.18 |
+
+| B: goal success, momentum world (60 steps) | seeds 67-69 (546) | seeds 70-72 (544) |
+|---|---|---|
+| random | 4.4% | 4.4% |
+| greedy, no model | 76.6% | 77.8% |
+| L5c, L4 model unchanged | 78.9% | 81.4% |
+| **L8, L5c + learned sliding** | **84.1%** | **85.3%** |
+| oracle | 100% | 100% |
+
+- B: WIN. McNemar pooled, L8 vs L5c: b = 58, c = 9; L8 vs greedy: b = 138, c = 56; both p < 1e-4. L8's predicted pushes that leave the goal block in place drop from 34-44% (L5c) to 21-30%.
+- A: FAILS as pre-registered, on the no-harm clause only. Where it matters, the new law is learned: given that the block moved, L8 predicts where it stops 90-94% of the time, against L4's 24-54% (L4 can only say "one cell", which is never right for a slide). But in the cell world L8 is 1.7 and 2.1 points below L4 over all contacts, and the limit was 2.
+- The loss is in the first-patch decision ("did it move at all"), not in "go on": given that the block moved, both are 100% in the cell world. L8 learns that decision from its look-alike observation, which sometimes misses a real move, so it predicts "stays" a little more often than L4. The same effect makes L8 worse than L4 over all momentum contacts (88.6 vs 93.3%, 65.0 vs 72.4%), where most contacts are blocked pushes. Keeping L4's own "moved" for the first patch would likely have avoided this. That was not tested before the verdict.
+- Dev (seeds 1-3, settings fixed there): L8 84.0%, L5c 80.8%, greedy 77.3%; A given it moved 85.7% vs 21.4%.
+- Greedy is strong here (77%): most reachable targets are cells where a slide stops, so one push along the right line often does it. Without the two dev settings, both planners were far below greedy (12-13%).
+- Remaining L8 failures: no object or no pushable prior at goal time (about 45%), self-estimate errors (about 23%), other no-plan-at-start (about 15%), and distractor interference (about 13%).
+
 ## ARC-AGI groundwork (done): loader and an honest DSL baseline (`arc/`)
 
 - The loader covers ARC-AGI-1: 400 training and 400 evaluation tasks, read from `datasets/arc/ARC-AGI-master/data/`, with validation (rectangular grids, sides 1-30, colors 0-9).
@@ -707,6 +740,31 @@ Learned P(move) when free / occupied, on new seeds:
 - Evaluation, once: depth 4 scores 12.5% at both 300k nodes and 5 s; v2 at depth 3 scores 12.5-12.8%. No gain.
 - Interpretation: the bottleneck is the DSL's coverage of tasks, not search depth or budget. Unsolved tasks need missing primitives, not longer compositions. The prediction's premise was not reached, so this weakens it without refuting it. About half the searches stop at max_found = 100; raising that cap was not tested.
 - Run with `cd arc && cargo run --release -- deep [eval]` (`ARC_DEEP_NODES`, `ARC_DEEP_MS`).
+
+## ARC-AGI v5 (done): primitives picked from training failures
+
+- The question: v4 said the bottleneck is DSL coverage. Do new primitives, chosen only from unsolved training tasks, raise evaluation accuracy?
+- Method: I sorted the 216 unsolved tasks of training folds 0-2 by how output differs from input, then looked at the grids of about 190 of them. Rough family counts (some tasks fit two): lines and paths drawn from points or objects about 20, stamps around pixels or objects about 15, counting or histogram outputs about 14, crop by rule about 14, tiling or scaling by rule about 14, object moves and assembly about 14, pattern or period continuation about 11, region fill by rule about 11, per-object recolor by a property the keys lack about 10, symmetry completion about 6, split-grid broadcast about 5. The dev fold and the evaluation set were not opened.
+- Added, in the existing style and priced by the same MDL bits: `UpscaleN` (upscale by the number of colors), `BboxFill(c)`, `Dedup` (drop repeated rows and columns), `CropCorner(corner, h, w)`, `PeriodTile(axis)` (continue a band with its period), `FillLines(c)` (empty rows and columns), `Swap` (swap two colors), `SymOr(k)` (fill background from a flipped or rotated copy), `ColorCount(k)` (colors sorted by count), a learned `Stamp` finisher (a 5x5 stamp per object color and size; each stamp must be seen on 2 or more objects), `Mirror(5)` (rotation quad), select criterion 8 (the only symmetric object) and recolor key 12 (largest / smallest / other). Each has a unit test. These are the large families with cheap ops. Paths, moves, counting and assembly need more than one primitive each and were not attempted.
+- Measurement is now deterministic: `ARC_NODES=100000` replaces the 1.5 s budget. "Before" is the v4 code under the same budget.
+
+| | before (v4 DSL) | v5 DSL |
+|---|---|---|
+| training (400), MDL, 2 attempts | 106 (26.5%) | **134 (33.5%)** |
+| training folds 0-2 (300, ops picked here) | 83 | 109 |
+| training-dev fold 3 (100, not looked at) | 23 | 25 |
+| evaluation (400), run once, MDL | 12.0% (v2, 1.5 s) / 12.5% (v4, 300k nodes) | **15.2% (61)**; learned search and ranking 15.5% (62) |
+| evaluation, sleep mode @1000 nodes | 42 (v3 report) | 51 (12.8%) |
+| library primitives accepted (train / eval) | 0 / 0 | 0 / 0 |
+
+- Every new op solves at least one training task, so none was dropped. Training solves by op (fewest-bits correct program): `CropCorner` 8 (2013d3e2, 39a8645d, 445eab21, 44f52bb0, 5bd6f4ac, 662c240a, d10ecb37, de1cd16c), `Dedup` 4 (2dee498d, 746b3537, 90c28cc7, eb5a1d5d), `PeriodTile` 4 (44f52bb0, 662c240a, caa06a1f, d8c310e9), `BboxFill` 3 (3aa6fb7a, 60b61512, 6d75e8bb), `FillLines` 3 (2dc579da, 6f8cd79b, c1d99e64), `Swap` 3 (b94a9452, d5d6de2d, f76d97a5), `SymOr` 3 (496994bd, e3497940, f25ffba3), `ColorCount` 3 (b9b7f026, f8b3ba0a, f8ff0b80), `UpscaleN` 2 (ac0a08a4, b91ae062), `Mirror(5)` 2 (46442a0e, 7fe24cdd), key 12 2 (6455b5f5, a61f2674), criterion 8 1 (72ca375d), `Stamp` 1 (a9f96cdd).
+- Some of these are lucky fits, not the rule: for example 44f52bb0 and de1cd16c by `CropCorner > ColorMap`. Two tasks solved before are lost (48d8fb45, 794b24be): more ops fill the 100-program cap before the right program is found.
+- Generalization is weak. The gain is +26 on the folds the ops were picked from, but only +2 on the dev fold. Evaluation gains 3 points over v2 (61 vs 48-51 tasks). `Swap` is used in 6 evaluation solves. Every other new op is used in at most 2.
+- The learned prior still pays. On evaluation, nodes to the first hit fall from a geo-mean of 182 to 97, and coverage at the full budget is 196 instead of 177.
+- Library learning still accepts nothing. 2-op chains now recur (`PeriodTile > CropCorner(*)`, `Gravity(3) > CropCorner(*)`, `CropBbox > CropCorner(*)`), but each still costs +12 to +16 bits. v3's lesson holds: no abstraction pays for its body until programs get longer and more varied.
+- Precision is still the weak point: 177 of 400 evaluation tasks have a consistent program, but only 61 are right. Over-fitting `Local` tables still pad coverage.
+- Runtime on 8 threads, shared machine: training about 65 s (both search orders), evaluation about 3.5 min, sleep about 9.5 min (training) and 6.5 min (evaluation). Sleep's time-budget column still uses 1.5 s; its node columns are exact.
+- Run with `cd arc && ARC_NODES=100000 cargo run --release -- [train|eval]` and `cargo run --release -- sleep [eval]`.
 
 ## Next stages
 

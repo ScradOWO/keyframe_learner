@@ -275,7 +275,7 @@ pub(crate) fn episode_hook<W: crate::l5::Arena>(w: &mut W, pol: usize, cont: &mu
             km.learn(&of, &before, &tr.tracks);
         }
         if let (Some(c), Some(p)) = (cx.as_deref_mut(), pre.as_ref()) {
-            c.post(p, me, a, &vis, &mut tr, &of, &still, &own0, &t0);
+            c.post(p, me, a, &vis, &mut tr, &of, &still, &own0, &t0, &t1, &next);
         }
         if let (Some(h), Some(pl)) = (hook.as_deref_mut(), pre_labels.as_ref()) {
             h(&Hook { me, a, pre_labels: pl, blobs: &bl, tr: &tr, km: &*km, t0: &t0, t1: &t1 });

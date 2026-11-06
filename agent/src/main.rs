@@ -18,6 +18,7 @@
 //! `l6b [dev|new]` runs L6b, try before committing on "box" instructions (src/l6b.rs; dev = 1-3, new = 61-66).
 //! `l7 [dev|new]` runs L7, a real teacher's language: Claude Haiku's free English instead of four scripted words (src/l7.rs; dev = 1-3, new = 73-78).
 //! `l7 v2 [dev|new]` runs L7b, the syllabus loop: revised Haiku "me" lessons vs the first ones, paired (new = 79-84).
+//! `l8 [dev|new]` runs L8, the momentum world: learned sliding, prediction and planning (src/l8.rs; dev = 1-3, new = 67-72).
 
 mod env;
 mod l1;
@@ -32,6 +33,7 @@ mod l5c;
 mod l6;
 mod l6b;
 mod l7;
+mod l8;
 mod diag3;
 mod percept;
 mod pixel;
@@ -198,6 +200,9 @@ fn main() {
     }
     if arg("l7") {
         return l7::main(arg("new"), arg("v2"));
+    }
+    if arg("l8") {
+        return l8::main(arg("new"));
     }
     if arg("l6b") {
         return l6b::main(arg("new"));
