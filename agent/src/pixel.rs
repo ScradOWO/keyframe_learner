@@ -49,6 +49,7 @@ pub struct World {
     pub blocks: Vec<Pos>,
     pub distractors: Vec<Pos>,
     pub items: Vec<Pos>,
+    pub slide: bool, // L8 momentum world: a pushed block slides on until a wall, item or block stops it (default off)
     patrol_dir: usize, // distractor 2 walks left/right, bouncing off walls
     bg: Vec<f32>,      // background + walls, FRAME floats
     body_tex: Tex,
@@ -90,6 +91,7 @@ impl World {
             blocks,
             distractors,
             items,
+            slide: false,
             patrol_dir: 3,
             bg,
             body_tex: texture(&mut r, 0.15),
@@ -115,8 +117,12 @@ impl World {
                 match self.blocks.iter().position(|&b| b == q) {
                     None => self.body = q,
                     Some(i) => {
-                        let r = neighbor(q, a);
-                        if !self.solid(r) && !self.blocks.contains(&r) {
+                        let free = |p: Pos| !self.solid(p) && !self.blocks.contains(&p);
+                        let mut r = neighbor(q, a);
+                        if free(r) {
+                            while self.slide && free(neighbor(r, a)) {
+                                r = neighbor(r, a);
+                            }
                             self.blocks[i] = r;
                             self.body = q;
                             pushed = Some(i);
@@ -376,6 +382,27 @@ mod tests {
         w.blocks[2] = (10, 1);
         assert_eq!(w.step(0), None);
         assert_eq!(w.body, (10, 2));
+    }
+
+    #[test]
+    fn momentum_block_slides_until_stopped() {
+        let mut w = World::new(1);
+        w.slide = true;
+        w.distractors.clear();
+        w.items = vec![(8, 5)];
+        w.body = (2, 3);
+        w.blocks = vec![(3, 3), (10, 6), (5, 5)];
+        assert_eq!(w.step(3), Some(0));
+        assert_eq!((w.body, w.blocks[0]), ((3, 3), (10, 3)), "slides to the wall; the body moves one cell");
+        w.body = (4, 5);
+        assert_eq!(w.step(3), Some(2));
+        assert_eq!(w.blocks[2], (7, 5), "stopped by an item");
+        w.body = (10, 7);
+        assert_eq!(w.step(0), Some(1));
+        assert_eq!(w.blocks[1], (10, 4), "stopped by another block");
+        w.body = (9, 4);
+        assert_eq!(w.step(3), None, "a block against the wall does not move");
+        assert_eq!((w.body, w.blocks[1]), ((9, 4), (10, 4)));
     }
 
     #[test]

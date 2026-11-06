@@ -31,7 +31,7 @@ pub const NP: usize = PX / P; // patches per side
 pub const NF: usize = 10; // 9 displacements + UNMATCHED
 pub const STILL: u8 = 4; // displacement (0,0)
 pub const UNMATCHED: u8 = 9;
-const MATCH_MSE: f32 = 0.01; // best-match mean squared error above this = UNMATCHED
+pub(crate) const MATCH_MSE: f32 = 0.01; // best-match mean squared error above this = UNMATCHED
 
 // Evaluation settings, fixed before any results were seen.
 pub const EP_LEN: usize = 200;

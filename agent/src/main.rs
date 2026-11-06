@@ -16,6 +16,7 @@
 //! `l5c [dev|new]` adds L5c, still blobs as unknown-kind objects with an optimistic push model (src/l5c.rs; dev = 1-3, new = 34-39).
 //! `l6 [dev|new]` runs L6, words for things: a teacher speaks, the agent grounds words in its own kinds and follows spoken instructions (src/l6.rs; dev = 1-3, new = 55-60).
 //! `l6b [dev|new]` runs L6b, try before committing on "box" instructions (src/l6b.rs; dev = 1-3, new = 61-66).
+//! `l8 [dev|new]` runs L8, the momentum world: learned sliding, prediction and planning (src/l8.rs; dev = 1-3, new = 67-72).
 
 mod env;
 mod l1;
@@ -29,6 +30,7 @@ mod l5fair;
 mod l5c;
 mod l6;
 mod l6b;
+mod l8;
 mod diag3;
 mod percept;
 mod pixel;
@@ -192,6 +194,9 @@ fn main() {
     let sub = [l1::Mode::Sub { vote: false, coarse: arg("coarse") }, l1::Mode::Sub { vote: true, coarse: arg("coarse") }];
     if arg("l1") {
         return l1::main(&seeds, if arg("subpixel") { &sub } else { &[l1::Mode::Cells] });
+    }
+    if arg("l8") {
+        return l8::main(arg("new"));
     }
     if arg("l6b") {
         return l6b::main(arg("new"));

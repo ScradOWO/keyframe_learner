@@ -53,6 +53,7 @@ pub struct Pre {
     labels: Vec<Option<usize>>,
     blobs: Vec<Vec<usize>>, // untracked salient blobs, own body patches removed
     contacts: Vec<(usize, usize)>,
+    prev: Vec<f32>, // L8: the frame before the step
 }
 
 impl Pre {
@@ -63,6 +64,7 @@ impl Pre {
             labels: tr.labels.clone(),
             blobs: blobs(prev).into_iter().map(|b| b.into_iter().filter(|&p| !own[p]).collect::<Vec<_>>()).filter(|b| !b.is_empty() && b.iter().all(|&p| tr.labels[p].is_none())).collect(),
             contacts: tr.tracks.iter().map(|t| (t.contact, t.contact_moved)).collect(),
+            prev: prev.to_vec(),
         }
     }
 }
@@ -106,6 +108,27 @@ pub struct Ctx {
     pub pk: Vec<[(usize, usize); 2]>,  // policy kinds' contextual counts (index = L3c kind id)
     pub pstill: [(usize, usize); 2],   // policy "still thing" kind, by context
     pub evs: Vec<Ev>,
+    pub roll: [[(usize, usize); 2]; 2], // L8 (src/l8.rs): (passes, went on) one more patch past the first; [untracked still thing / track][next patch free / occupied]
+    pub slides: Vec<Slide>,        // L8: one per step with a directed contact
+}
+
+/// L8: one directed contact, seen along the push line. Learner state, except `truth`.
+#[derive(Clone, Debug)]
+pub struct Slide {
+    pub ep: usize,
+    pub bucket: usize,
+    pub line: Vec<bool>, // occupancy estimate (before the step) of the patches past the object along the push, until off-grid
+    pub moved: bool,     // L4's outcome for this contact
+    pub seen: usize,     // where it went: if something (me) moved into the object's patch, the first patch j >= 1 along the
+                         // line that now looks like the object did (and did not before); else 0
+    pub truth: Option<usize>, // scoring only: the true block's displacement in cells, if the thing walked into is a block
+}
+
+impl Slide {
+    /// Occupancy of the j-th patch past the object (1-based); off-grid = occupied.
+    pub fn occ(&self, j: usize) -> usize {
+        self.line.get(j - 1).is_none_or(|&o| o) as usize
+    }
 }
 
 impl Ctx {
@@ -124,8 +147,9 @@ impl Ctx {
 
     /// Records this step's directed contact (if any) with its context, after `tr.step`.
     #[allow(clippy::too_many_arguments)]
-    pub fn post(&mut self, p: &Pre, me: usize, a: usize, vis: &Vis, tr: &mut Tracker, of: &[(usize, usize)], still: &[Vec<usize>], own0: &[i8], t0: &Truth) {
+    pub fn post(&mut self, p: &Pre, me: usize, a: usize, vis: &Vis, tr: &mut Tracker, of: &[(usize, usize)], still: &[Vec<usize>], own0: &[i8], t0: &Truth, t1: &Truth, next: &[f32]) {
         let Some(q) = aim(me, a) else { return };
+        let n0 = self.evs.len();
         let truth = if own0[q] < 0 { 4 } else { t0.kind(own0[q]) };
         let mut any = false;
         for i in 0..tr.tracks.len() {
@@ -162,12 +186,41 @@ impl Ctx {
                 (d.0, d.1) = (d.0 + 1, d.1 + mv(f) as usize);
             }
         }
+        if let Some(e) = self.evs.get(n0..).and_then(|v| v.last()).copied() {
+            self.slides.push(slide(e, p, q, a, vis, next, own0, t0, t1));
+            let s = self.slides.last().unwrap();
+            for j in 1..=s.seen {
+                let d = &mut self.roll[(s.bucket > 0) as usize][s.occ(j + 1)];
+                (d.0, d.1) = (d.0 + 1, d.1 + (j < s.seen) as usize);
+            }
+        }
     }
 
     pub fn end(&mut self, tracks: &[Track]) {
         self.mk.consolidate(&tracks.iter().filter(|t| t.frames >= MIN_OBS).cloned().collect::<Vec<Track>>());
         self.ep += 1;
     }
+}
+
+/// L8: the push line past `q` along `a`, and where something arrived on it after the step.
+#[allow(clippy::too_many_arguments)]
+fn slide(e: Ev, p: &Pre, q: usize, a: usize, vis: &Vis, next: &[f32], own0: &[i8], t0: &Truth, t1: &Truth) -> Slide {
+    use crate::l1::{MATCH_MSE, P, normalized};
+    let line: Vec<usize> = std::iter::successors(aim(q, a), |&b| aim(b, a)).collect();
+    let d = [(0, -1), (0, 1), (-1, 0), (1, 0)][a];
+    let through = vis.d[q] == Some((d.0 * P as isize, d.1 * P as isize)); // something (me) moved into the object's patch: the push went through
+    let (f0, f1) = (normalized(&p.prev), normalized(next));
+    let px = |f: &[f32], b: usize| (0..P * P).flat_map(move |i| { let j = ((b / NP * P + i / P) * crate::pixel::PX + b % NP * P + i % P) * 3; f[j..j + 3].to_vec() }).collect::<Vec<f32>>();
+    let obj = px(&f0, q);
+    // the thing I pushed is now at b: patch b looks like the object did, and did not before
+    let looks = |f: &[f32], b: usize| px(f, b).iter().zip(&obj).map(|(x, y)| (x - y).powi(2)).sum::<f32>() / (P * P * 3) as f32 <= MATCH_MSE;
+    let arrived = |b: usize| looks(&f1, b) && !looks(&f0, b);
+    let id = own0[q];
+    let truth = (id >= 0 && t0.kind(id) == 1).then(|| {
+        let (b0, b1) = (Truth::home(t0.blocks[id as usize - 1]), Truth::home(t1.blocks[id as usize - 1]));
+        b0.0.abs_diff(b1.0) + b0.1.abs_diff(b1.1)
+    });
+    Slide { ep: e.ep, bucket: e.bucket, line: line.iter().map(|&b| p.occ[b]).collect(), moved: e.moved, seen: if through { line.iter().position(|&b| arrived(b)).map_or(0, |j| j + 1) } else { 0 }, truth }
 }
 
 /// Held-out code length of contact outcomes: (held-out contacts, bits). Counts from even episodes, coding odd

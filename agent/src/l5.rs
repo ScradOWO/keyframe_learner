@@ -44,6 +44,7 @@ const ARMS: [&str; 4] = ["random", "greedy (no model)", "L5 plan (learned model)
 /// A world the L5 harness runs in: the cell world, or `SubWorld` (L5c `subpixel`).
 pub(crate) trait Arena: Room + Sized {
     const SUB: bool;
+    const SLIDE: bool = false; // L8 momentum world (src/l8.rs)
     fn make(seed: u64) -> Self;
     /// Ground truth: first action moving block `bi` toward target patch `goal`, or None.
     fn oracle(&self, bi: usize, goal: Pos) -> Option<usize>;
@@ -101,11 +102,12 @@ pub(crate) fn rate((n, k): (usize, usize)) -> f32 {
 pub struct Model {
     pub mv: [Option<(isize, isize)>; ACTIONS], // self-motion per action (L1)
     pub p: [f32; 2],                           // P(object moves | push, beyond free / occupied) (L4, object's kind)
+    pub roll: [f32; 2],                        // L8: P(it goes on one more patch | next patch free / occupied); 0 = stops after one
 }
 
 impl Model {
     pub fn learned(cont: &Contingency, kind: [(usize, usize); 2]) -> Model {
-        Model { mv: std::array::from_fn(|a| cont.motion(a, MOTION_MIN)), p: [rate(kind[0]), rate(kind[1])] }
+        Model { mv: std::array::from_fn(|a| cont.motion(a, MOTION_MIN)), p: [rate(kind[0]), rate(kind[1])], roll: [0.0; 2] }
     }
 }
 
@@ -148,7 +150,10 @@ pub fn plan(me: usize, obj: usize, goal: usize, occ: &[bool], m: &Model) -> Opti
                 if m.p[b.is_none_or(|b| occ[b]) as usize] <= 0.5 {
                     continue; // the model predicts this push does nothing
                 }
-                let Some(b) = b else { continue };
+                let Some(mut b) = b else { continue };
+                while let Some(n) = shift(b, d).filter(|&n| m.roll[occ[n] as usize] > 0.5) {
+                    b = n; // L8: it keeps going while the model predicts so
+                }
                 Step { a, me: o, obj: b, push: true }
             } else if occ[s2] {
                 continue;
@@ -258,8 +263,11 @@ pub(crate) fn oracle(w: &World, bi: usize, goal: Pos) -> Option<usize> {
         for a in 0..4 {
             let nb = neighbor(b, a);
             let st = if nb == o {
-                let no = neighbor(o, a);
+                let mut no = neighbor(o, a);
                 if solid(no) { continue }
+                while w.slide && !solid(neighbor(no, a)) {
+                    no = neighbor(no, a);
+                }
                 (nb, no)
             } else if solid(nb) {
                 continue;
@@ -385,7 +393,9 @@ pub(crate) fn run_arm_for<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &
     o.solvable = bi.is_some_and(|bi| w.oracle(bi, gcell).is_some()) as usize;
     let (mut track, mut kind, mut last_flags) = (g.track, g.kind, [false; 4]);
     let (mut unk, mut still) = (crate::l5c::Unknown::new(&mind.cx), false); // L5c only
+    unk.bold = W::SLIDE;
     let mut committed = false; // arm 6: a push of this object has moved it
+    let mut slid = None::<(usize, usize)>; // arm 7: (object patch before, predicted patch after) of the last planned push
     for step in 0..budget {
         o.used = step;
         let me = if arm == 5 { mind.look.me(&mind.trace, &mind.prev) } else { argmax(&mind.trace) };
@@ -422,22 +432,31 @@ pub(crate) fn run_arm_for<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &
                 obj = p; // it moved, untracked so far: it is where the push put it
             }
         }
+        if let Some((o0, p)) = slid.take().filter(|_| arm == 7) {
+            if obj == o0 && crate::l3::salient(&mind.prev)[p] {
+                obj = p; // L8: the object is not followed (it jumped), but something now shows where it was predicted to stop
+            }
+        }
         let mut push_pred = false;
         let a = match arm {
             0 => r.below(ACTIONS),
             1 => greedy(me, obj, g.goal),
-            2 | 4 | 5 | 6 => {
+            2 | 4 | 5 | 6 | 7 => {
                 let known = kind.and_then(|k| mind.cx.pk.get(k).copied());
                 // L5c: no kind with free-push evidence yet -> unknown kind, optimistic push model (src/l5c.rs)
                 // subpixel: kinds are unreliable there (L2b ARI ~0.5), so the object's own pushes decide, from the pooled prior
                 let unknown = arm >= 4 && (track.is_some() || still) && (W::SUB || known.is_none_or(|k| k[0].0 == 0));
-                let m = if unknown { Model { p: unk.p(), ..Model::learned(&mind.cont, [(0, 0); 2]) } } else { Model::learned(&mind.cont, known.unwrap_or([(0, 0); 2])) };
+                let mut m = if unknown { Model { p: unk.p(), ..Model::learned(&mind.cont, [(0, 0); 2]) } } else { Model::learned(&mind.cont, known.unwrap_or([(0, 0); 2])) };
+                if arm == 7 {
+                    m.roll = mind.cx.roll[track.is_some() as usize].map(rate); // L8 (src/l8.rs): L5c plus the learned "keeps going" rates
+                }
                 // subpixel L5c: my body straddles up to 4 patches, so patches next to "me" are not obstacles (failed moves still mark them)
                 let mine = |p: usize| arm >= 4 && W::SUB && (p % NP).abs_diff(me % NP) <= 1 && (p / NP).abs_diff(me / NP) <= 1;
                 // arm 6: the instructed target is taken to be free, and inside the ring only patches a thing fills are occupied
-                let fill = if arm == 6 { crate::l6b::filled(&mind.prev, &own) } else { Vec::new() };
+                let filled_occ = arm == 6 || (W::SLIDE && arm >= 4); // L8 momentum world: L5c and L8 use L6b's occupancy too
+                let fill = if filled_occ { crate::l6b::filled(&mind.prev, &own) } else { Vec::new() };
                 let occ6 = |p: usize| p != g.goal && (crate::percept::ring(p) || fill[p]);
-                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && !mine(p) && track.is_none_or(|t| mind.tr.labels[p] != Some(t)) && (arm != 6 || occ6(p))).collect();
+                let occ: Vec<bool> = (0..NP * NP).map(|p| pre.occ[p] && !mine(p) && track.is_none_or(|t| mind.tr.labels[p] != Some(t)) && (!filled_occ || occ6(p))).collect();
                 let (s0, pf0, was_push) = (ex.surprises, ex.push_fails, ex.pending.is_some_and(|p| p.0.push));
                 let a = ex.act(me, obj, g.goal, &occ, &m);
                 if arm == 6 && !committed {
@@ -450,6 +469,7 @@ pub(crate) fn run_arm_for<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &
                 if let Some((s, _, _)) = ex.pending.filter(|p| unknown && a.is_some() && p.0.push && ex.wait == 0) {
                     unk.attempt(obj, s.obj, (occ[s.obj] || ex.blocked[s.obj]) as usize);
                 }
+                slid = ex.pending.filter(|p| a.is_some() && p.0.push).map(|p| (obj, p.0.obj));
                 // ---- failure diagnostics (ground truth, scoring only) ----
                 let at = |p: Pos| p.1 * NP + p.0;
                 let (body, tobj) = (Truth::home(t0.body), true_cell(&t0, g.id));
@@ -487,7 +507,7 @@ pub(crate) fn run_arm_for<W: Arena>(arm: usize, w: &mut W, mind: &mut Mind, g: &
         let t1 = w.truth();
         mind.tr.step(&vis, &new_trace, me, &next, &patch_owners(&t1), &l2::homes(&t1));
         mind.km.learn(&of, &before, &mind.tr.tracks);
-        mind.cx.post(&pre, me, a, &vis, &mut mind.tr, &of, &[], &own0, &t0);
+        mind.cx.post(&pre, me, a, &vis, &mut mind.tr, &of, &[], &own0, &t0, &t1, &next);
         // ---- scoring (ground truth) ----
         if push_pred {
             o.pushes_pred += 1;
@@ -662,7 +682,7 @@ mod tests {
     const RIGHT: usize = 3;
 
     fn hand_model(p: [f32; 2]) -> Model {
-        Model { mv: [Some((0, -1)), Some((0, 1)), Some((-1, 0)), Some((1, 0)), None], p }
+        Model { mv: [Some((0, -1)), Some((0, 1)), Some((-1, 0)), Some((1, 0)), None], p, roll: [0.0; 2] }
     }
 
     /// Replays a plan in a tiny scripted world with the true push rule: the object moves unless the patch beyond

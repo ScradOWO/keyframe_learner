@@ -79,11 +79,12 @@ pub fn pooled(cx: &Ctx) -> [(usize, usize); 2] {
     std::array::from_fn(|c| cx.pk.iter().map(|k| k[c]).chain([cx.pstill[c]]).fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1)))
 }
 
-/// Optimistic P(move): mean + 1 sd of Beta(S*pi + k, S*(1-pi) + n - k), pi the Laplace rate of the prior counts.
-pub fn optimistic(prior: (usize, usize), (n, k): (usize, usize)) -> f32 {
+/// Optimistic P(move): mean + z sd of Beta(S*pi + k, S*(1-pi) + n - k), pi the Laplace rate of the prior counts.
+/// z = 1 (L8 momentum world: 2, see src/l8.rs).
+pub fn optimistic(prior: (usize, usize), (n, k): (usize, usize), z: f32) -> f32 {
     let pi = rate(prior);
     let (a, b) = (S * pi + k as f32, S * (1.0 - pi) + (n - k) as f32);
-    a / (a + b) + (a * b / ((a + b).powi(2) * (a + b + 1.0))).sqrt()
+    a / (a + b) + z * (a * b / ((a + b).powi(2) * (a + b + 1.0))).sqrt()
 }
 
 /// One unknown-kind object's push evidence. Learner state only.
@@ -94,6 +95,7 @@ pub struct Unknown {
     pending: Option<(usize, usize, usize)>, // (object patch before, predicted patch after, context)
     pub tries: usize,
     pub moved: usize,
+    pub bold: bool,    // L8 momentum world: mean + 2 sd instead of mean + 1 sd
     pub patient: bool, // subpixel: the executor is still waiting on this push, so "not moved yet" is no outcome
 }
 
@@ -102,7 +104,8 @@ impl Unknown {
         Unknown { prior: pooled(cx), ..Default::default() }
     }
     pub fn p(&self) -> [f32; 2] {
-        [optimistic(self.prior[0], self.own[0]), optimistic(self.prior[1], self.own[1])]
+        let z = if self.bold { 2.0 } else { 1.0 };
+        [optimistic(self.prior[0], self.own[0], z), optimistic(self.prior[1], self.own[1], z)]
     }
     /// A push of the object at `obj` was just planned, predicted to put it on `pred`; `ctx` 1 = beyond occupied.
     pub fn attempt(&mut self, obj: usize, pred: usize, ctx: usize) {
@@ -248,7 +251,7 @@ mod tests {
         y * NP + x
     }
     fn model(p: [f32; 2]) -> Model {
-        Model { mv: [Some((0, -1)), Some((0, 1)), Some((-1, 0)), Some((1, 0)), None], p }
+        Model { mv: [Some((0, -1)), Some((0, 1)), Some((-1, 0)), Some((1, 0)), None], p, roll: [0.0; 2] }
     }
     /// A prior where most pushes into free space failed: without optimism, nothing would be pushed.
     fn unknown() -> Unknown {
