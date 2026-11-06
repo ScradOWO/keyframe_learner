@@ -327,22 +327,29 @@ impl Model {
         let mut alive = vec![true; self.frames.len()];
         let mut k_alive = self.frames.len();
         let n_inputs = self.replay.len() as f32;
+        // Pair similarities are computed once per label and then updated incrementally: after a merge only
+        // pairs touching the merged keyframe change. Rejected pairs stay rejected until one side changes
+        // (assignments elsewhere shift slightly, so this is a greedy approximation; the exact check below holds).
+        let cos_of = |fa: &Keyframe, fb: &Keyframe| fa.p.iter().zip(&fb.p).map(|(p, q)| p * q).sum::<f32>() / (fa.norm * fb.norm);
         for label in 0..self.n_labels {
-            loop {
-                let idx: Vec<usize> = (0..self.frames.len()).filter(|&j| alive[j] && self.frames[j].label == label).collect();
-                let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
-                for (x, &a) in idx.iter().enumerate() {
-                    for &b in &idx[x + 1..] {
-                        let (fa, fb) = (&self.frames[a], &self.frames[b]);
-                        let cos = fa.p.iter().zip(&fb.p).map(|(p, q)| p * q).sum::<f32>() / (fa.norm * fb.norm);
-                        if cos > 0.3 {
-                            pairs.push((cos, a, b));
-                        }
+            let mut idx: Vec<usize> = (0..self.frames.len()).filter(|&j| alive[j] && self.frames[j].label == label).collect();
+            let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+            for (x, &a) in idx.iter().enumerate() {
+                for &b in &idx[x + 1..] {
+                    let cos = cos_of(&self.frames[a], &self.frames[b]);
+                    if cos > 0.3 {
+                        pairs.push((cos, a, b));
                     }
                 }
-                pairs.sort_by(|x, y| y.0.total_cmp(&x.0));
-                let mut merged_one = false;
+            }
+            let mut rejected: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+            loop {
+                pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
+                let mut accepted: Option<(usize, usize, Keyframe, Vec<(usize, f32)>)> = None;
                 for &(_, a, b) in &pairs {
+                    if rejected.contains(&(a, b)) {
+                        continue;
+                    }
                     let (fa, fb) = (&self.frames[a], &self.frames[b]);
                     let m = Keyframe::merged(fa, fb);
                     // Scan every replayed input, in parallel over fixed chunks (summed in chunk order: deterministic).
@@ -378,20 +385,32 @@ impl Model {
                     let q = self.cfg.q_bits;
                     let delta = m.model_bits(q) - fa.model_bits(q) - fb.model_bits(q) + d_data + n_inputs * ((k - 1.0).log2() - k.log2());
                     if delta < 0.0 {
-                        self.frames[a] = m;
-                        alive[b] = false;
-                        for (t, bm) in moves {
-                            assign[t] = a;
-                            best[t] = bm;
-                        }
-                        k_alive -= 1;
-                        rep.merges += 1;
-                        merged_one = true;
+                        accepted = Some((a, b, m, moves));
                         break;
                     }
+                    rejected.insert((a, b));
                 }
-                if !merged_one {
-                    break;
+                let Some((a, b, m, moves)) = accepted else { break };
+                self.frames[a] = m;
+                alive[b] = false;
+                for (t, bm) in moves {
+                    assign[t] = a;
+                    best[t] = bm;
+                }
+                k_alive -= 1;
+                rep.merges += 1;
+                let touched = |x: usize, y: usize| x == a || y == a || x == b || y == b;
+                pairs.retain(|&(_, x, y)| !touched(x, y));
+                rejected.retain(|&(x, y)| !touched(x, y));
+                idx.retain(|&j| j != b);
+                for &x in &idx {
+                    if x != a {
+                        let (lo, hi) = (a.min(x), a.max(x));
+                        let cos = cos_of(&self.frames[lo], &self.frames[hi]);
+                        if cos > 0.3 {
+                            pairs.push((cos, lo, hi));
+                        }
+                    }
                 }
             }
         }

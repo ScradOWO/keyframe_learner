@@ -62,8 +62,19 @@ fn groups_of(samples: &[Vec<Sample>]) -> Vec<String> {
     g
 }
 
-fn accuracy(pred: impl Fn(&[f32]) -> Option<usize>, s: &[&Sample]) -> f32 {
-    s.iter().filter(|x| pred(&x.px) == Some(x.label)).count() as f32 / s.len().max(1) as f32 * 100.0
+/// `f` over `items` on all cores, results in input order.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let chunk = items.len().div_ceil(threads).max(1);
+    let f = &f;
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = items.chunks(chunk).map(|part| sc.spawn(move || part.iter().map(f).collect::<Vec<R>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    })
+}
+
+fn accuracy(pred: impl Fn(&[f32]) -> Option<usize> + Sync, s: &[&Sample]) -> f32 {
+    par_map(s, |x| pred(&x.px) == Some(x.label)).iter().filter(|&&ok| ok).count() as f32 / s.len().max(1) as f32 * 100.0
 }
 
 fn shuffle<T>(v: &mut [T], r: &mut Rng) {
@@ -215,7 +226,7 @@ fn run(seed: u64, cfg: Config, grades: &[Grade], sets: &[Set], eval: Split, name
                 for m in &mods {
                     let test: Vec<&Sample> = (0..grades.len()).flat_map(|ei| m.split(ei, eval)).collect();
                     for margin in EPISODE_MARGINS {
-                        let preds: Vec<(Option<usize>, bool)> = test.iter().map(|s| m.kf.predict_with_episodes(&s.px, margin)).collect();
+                        let preds: Vec<(Option<usize>, bool)> = par_map(&test, |s| m.kf.predict_with_episodes(&s.px, margin));
                         let acc = preds.iter().zip(&test).filter(|((p, _), s)| *p == Some(s.label)).count() as f32 / test.len().max(1) as f32 * 100.0;
                         let routed = preds.iter().filter(|(_, e)| *e).count() as f32 / test.len().max(1) as f32 * 100.0;
                         out.push((format!("g{gi} {} all keyframe+episodes m={margin}", m.name), acc));
