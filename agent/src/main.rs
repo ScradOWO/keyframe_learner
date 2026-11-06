@@ -4,8 +4,11 @@
 //! World model: one keyframe `Model` over [view_t, view_{t+1}] labeled by the action; `learn` returns
 //! the transition's surprise in bits. Policy: the same tabular Q-learner over (cell, action) for
 //! every intrinsic reward. `cargo run --release [-- centered]` prints the results table.
+//! `cargo run --release -- l1 [fresh]` runs the L0 pixel world / L1 self-discovery experiment instead (src/l1.rs).
 
 mod env;
+mod l1;
+mod pixel;
 
 use env::{Env, OBS, W};
 use keyframe::model::{Config, Model, Rng, raw_bits};
@@ -161,6 +164,9 @@ fn main() {
     let centered = std::env::args().any(|a| a == "centered");
     // `fresh`: seeds 4-6, never looked at while designing (confirmation run for post-hoc choices).
     let seeds: Vec<u64> = if std::env::args().any(|a| a == "fresh") { vec![4, 5, 6] } else { DEFAULT_SEEDS.to_vec() };
+    if std::env::args().any(|a| a == "l1") {
+        return l1::main(&seeds);
+    }
     let start = std::time::Instant::now();
     let test = held_out(1_000);
     let kinds = [Reward::Random, Reward::Count, Reward::Surprise, Reward::Progress];

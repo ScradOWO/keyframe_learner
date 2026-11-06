@@ -236,6 +236,34 @@ End state, exams on unseen fonts and speakers, mean of 3 seeds:
 
 - The noisy-TV result replicates: raw surprise gets hooked on unpredictable noise, and compression progress ignores it. This is the classic prediction, and it holds with keyframe memory as the world model.
 - Coverage does not improve. Learning progress ties count-based at best, and one fresh seed got stuck (0.30). Random still learns the best world model, because it sees the most varied transitions. In a 147-cell world, random walking is hard to beat. The next step is a bigger world, plus a planner instead of tabular Q.
+- These numbers come from commit 98dcab5. Stage 10 changed sleep's merge accounting (merges now scan every replayed input), so the current code gives somewhat different agent-A numbers (for example, learning-progress coverage 0.70 instead of 0.74) and runs about 5x slower (193 s instead of 40 s).
+
+## Agent L0 + L1 (done): a pixel world, and finding itself (`agent/src/pixel.rs`, `agent/src/l1.rs`)
+
+- L0: a top-down room rendered as about 48x48 RGB.
+  - The body's color and texture are re-randomized every episode, so the learner cannot find itself by appearance.
+  - Pushable blocks, at least 2 distractors that move on their own at body-like speed, and static items.
+  - Textured background, plus per-frame brightness and noise jitter.
+  - 5 actions, including no-op. Ground truth is used only for scoring.
+- L1: find the self by contingency, measured in bits.
+  - Innate low-level vision: block-matching motion per 4x4 patch, over 9 shifts plus "no match".
+  - Learned, location-invariant counts of p(motion | action) and p(motion), Laplace smoothed.
+  - A patch's controllability = log2 p(motion|action) - log2 p(motion). "The self is whatever my own action makes predictable."
+  - A per-patch trace carries this evidence along with the patch's motion (decay 0.8, fixed in advance).
+- Protocol: 20k random-action steps per training seed, then 2k test steps in new worlds with a new body look. Frames are scored when the action is not a no-op (about 1,590 per seed). Settings were fixed before running. Run with `cd agent && cargo run --release -- l1 [fresh]` (about 1 s).
+
+| method | self found (within 1 patch), seeds 1-3 | fresh seeds 4-6 |
+|---|---|---|
+| controllability trace | **91.8% [86.4-95.1]** | **93.9% [90.3-98.0]** |
+| per-frame controllability | 65.1% | 65.0% |
+| largest motion | 32.5% | 33.8% |
+| largest pixel change | 28.3% | 29.3% |
+| random patch | 6.0% | 6.2% |
+
+- Control map (trace, bits): body 3.05, pushed block 1.01, distractor -0.32, background ≈ 0. The learner separates "me" from "things I push" from "things that move on their own". It is told none of this.
+- Per frame, the body and a pushed block tie (0.81 vs 0.88 bits). Only evidence accumulated over time separates them.
+- Main caveat: patches align with world cells, and the body moves exactly one patch per step, so motion is easy to estimate. This needs re-testing with sub-patch or continuous motion before it is claimed in general.
+- p(motion|action) uses plain smoothed counts, not keyframe memory. Two small discrete variables make a count table the right tool.
 
 ## Next stages
 
