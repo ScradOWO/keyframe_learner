@@ -31,10 +31,7 @@ def run(path):
     small = cv2.resize(im, None, fx=f, fy=f)
     keep = lambda bs: [(x / f, y / f, w / f, h / f) for (x, y, w, h) in bs if (w / f) * (h / f) >= cf.MIN_AREA and w / f > 8 and h / f > 8]
     t = time.time()
-    ss = cv2.ximgproc.segmentation.createSelectiveSearchSegmentation()
-    ss.setBaseImage(small)
-    ss.switchToSelectiveSearchFast()
-    s = keep(ss.process())
+    s = cf.proposals(path, top=1000, seed=int(os.path.splitext(os.path.basename(path))[0]))[19:]  # seeded and clipped as in coco_feats
     t_ss = time.time() - t
     t = time.time()
     ed = cv2.ximgproc.createStructuredEdgeDetection(EDGE_MODEL)

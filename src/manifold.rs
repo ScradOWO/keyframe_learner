@@ -173,7 +173,7 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
     // Shrinkage (Ledoit-Wolf style, as a conjugate prior with `shrink` pseudo-points): in-sample PPCA overstates the
     // variance along fitted directions and understates it off them, so held-out points look far costlier than members.
     let (b, v) = (shrink / (n as f32 + shrink), tot / d as f32);
-    let s2 = (1.0 - b) * s2 + b * v;
+    let s2 = ((1.0 - b) * s2 + b * v).max(1e-4);
     lam.iter_mut().for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
     let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
     let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![], hash: vec![] };
@@ -189,9 +189,9 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
 
 /// Total description length of a keyframe's points: data bits + bits to say which of the label's keyframes
 /// (-log2 of its share of the `n_label` points, as scoring charges) + q bits per stored float (anchor + directions).
-fn total_bits(k: &Kf, q: f32, n_label: usize) -> f32 {
-    let n = k.n() as f32;
-    k.points().iter().map(|p| k.bits(p)).sum::<f32>() - n * (n / n_label.max(1) as f32).log2() + q * (k.mu.len() * (1 + k.u.len())) as f32
+fn total_bits(k: &Kf, q: f32, n_label: usize) -> f64 {
+    let n = k.n() as f64;
+    k.points().iter().map(|p| k.bits(p) as f64).sum::<f64>() - n * (n / n_label.max(1) as f64).log2() + q as f64 * (k.mu.len() * (1 + k.u.len())) as f64
 }
 
 /// 2-means split of a patch's points; Some(halves) if both can hold a patch and total bits drop.
@@ -406,7 +406,8 @@ impl Mem {
         self.per_label[label] += 1;
         // The label is known while learning: join the cheapest keyframe of this label if x is within its gate.
         let h = self.on(x);
-        let own = (0..self.kfs.len()).filter(|&j| self.kfs[j].label == label).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1));
+        // Frozen (compressed) keyframes never take new members: a label taught again grows new keyframes beside them.
+        let own = (0..self.kfs.len()).filter(|&j| self.kfs[j].label == label && !self.kfs[j].raw.is_empty()).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((j, _)) = own {
             let k = &self.kfs[j];
             if self.kbits(k, x, &h) <= k.gate {
@@ -434,10 +435,8 @@ impl Mem {
     /// Labels never merge with each other, so each label sleeps on its own thread.
     pub fn sleep(&mut self) -> (usize, usize) {
         let cfg = self.cfg;
-        // Compressed keyframes stay frozen: points rebuilt from coefficients lie on the patch exactly, so a refit
-        // would shrink s2 to its floor and make every real input look surprising.
-        // shortcut: a keyframe that has both coefficients and new raw members (a label taught again later) is
-        // refitted from rebuilt + raw points, which underestimates s2; store the residual variance if that case matters.
+        // Compressed keyframes stay frozen (learn never adds to them): points rebuilt from coefficients lie on the
+        // patch exactly, so a refit would shrink s2 to its floor and make every real input look surprising.
         let (frozen, old): (Vec<Kf>, Vec<Kf>) = std::mem::take(&mut self.kfs).into_iter().partition(|k| k.raw.is_empty());
         let mut groups: std::collections::BTreeMap<usize, Vec<Kf>> = Default::default();
         for k in old {
@@ -643,12 +642,14 @@ fn coco_read(name: &str) -> Vec<Sample> {
     let raw = std::fs::read(format!("{COCO}{name}.f32")).unwrap_or_else(|e| panic!("{name}.f32: {e} (run scripts/coco_feats.py)"));
     let tsv = std::fs::read_to_string(format!("{COCO}{name}.tsv")).unwrap();
     let rows: Vec<&str> = tsv.lines().collect();
+    assert!(!rows.is_empty(), "{name}: no rows");
     let d = raw.len() / 4 / rows.len();
     assert_eq!(raw.len(), rows.len() * d * 4, "{name}: .f32 size does not match .tsv rows");
     rows.iter()
         .enumerate()
         .map(|(i, r)| {
             let mut px: Vec<f32> = raw[i * d * 4..(i + 1) * d * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            assert!(px.iter().all(|v| v.is_finite()), "{name}: row {i} is not finite");
             let n = dot(&px, &px).sqrt().max(1e-6) / (d as f32).sqrt();
             px.iter_mut().for_each(|v| *v /= n);
             let f: Vec<&str> = r.split('\t').collect();
@@ -665,7 +666,7 @@ fn auroc(pos: &[f32], neg: &[f32]) -> f32 {
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut rank_sum, mut i) = (0f64, 0);
     while i < all.len() {
-        let mut j = i;
+        let mut j = i + 1; // from i + 1: NaN != NaN would never advance
         while j < all.len() && all[j].0 == all[i].0 {
             j += 1;
         }
@@ -712,8 +713,14 @@ fn coco_main(args: &[String]) {
     let cal = |s: &Sample| s.group.parse::<u64>().unwrap() % 10 == 1;
     let hard = !args.iter().any(|a| a == "nohard"); // proposal-based crops: IoU >= 0.7 positives, hard negatives
     let (mut train, mut held) = (vec![], vec![]);
+    // `part`: also teach part-of-object proposals as background. Off by default: DINOv2 CLS features of a part and
+    // of the whole object barely differ, so these crops pull objects into background (81-way 43.1 -> 29.5, AP50 7.3 -> 7.0).
+    let part = args.iter().any(|a| a == "part");
     for name in ["train_gt", "train_bg", "train_pos", "train_hneg", "train_part"] {
-        if hard || name.ends_with("gt") || name.ends_with("bg") {
+        if (name == "train_part" && !part) || (!hard && (name == "train_pos" || name == "train_hneg")) {
+            continue;
+        }
+        {
             for s in coco_read(name) {
                 if !cal(&s) {
                     train.push(s);
@@ -765,6 +772,7 @@ fn coco_main(args: &[String]) {
     // 1. closed set: all 80 classes + background at once
     let all: Vec<usize> = (0..=BG).collect();
     println!("\n1. closed set: objects 81-way incl. background % | objects among the 80 object classes % | background % | keyframes | MB | s");
+    let mut joint = None;
     for one in [false, true] {
         cfg.one = one;
         let t0 = Instant::now();
@@ -772,8 +780,12 @@ fn coco_main(args: &[String]) {
         let p = |x: &[f32]| m.predict(x);
         let po = |x: &[f32]| m.best_where(x, |l| l != BG).0;
         println!("  {:<28} {:5.1} | {:5.1} | {:5.1} | {:>5} | {:6.1} | {:.1}", if one { "one patch per class" } else { "manifold keyframes (multi)" }, score(&p, &objs), score(&po, &objs), score(&p, &bgs), m.keyframes(), m.floats() as f32 * 2.0 / 1e6, t0.elapsed().as_secs_f32());
+        if !one {
+            joint = Some(m);
+        }
     }
     cfg.one = false;
+    let joint = joint.unwrap(); // all 80 classes + background learned in one task
     let tr: Vec<&Sample> = train.iter().collect();
     let nn = |x: &[f32]| tr.iter().min_by(|a, b| d2(&a.px, x).total_cmp(&d2(&b.px, x))).unwrap().label;
     let tro: Vec<&Sample> = train.iter().filter(|s| s.label != BG).collect();
@@ -790,18 +802,27 @@ fn coco_main(args: &[String]) {
     let ncmo = |x: &[f32]| (0..BG).filter(|&c| cnt[c] > 0.0).min_by(|&a, &b| d2(&means[a], x).total_cmp(&d2(&means[b], x))).unwrap();
     println!("  {:<28} {:5.1} | {:5.1} | {:5.1} | {:>5} | {:6.1}", "NCM (one mean per class)", score(&ncm, &objs), score(&ncmo, &objs), score(&ncm, &bgs), BG + 1, ((BG + 1) * d) as f32 * 2.0 / 1e6);
 
-    // 2. four tasks of 20 classes (background in task 1); task-1 classes scored among task-1 keyframes only
+    // 2. four tasks of 20 classes (background in task 1). Forgetting = task-1 objects scored with every seen class
+    // competing, after each task, against joint training on all classes at once (the no-forgetting ceiling).
+    // Scoring among task-1 keyframes only would be constant by construction (they are frozen), so it is a check, not a result.
     let tasks: Vec<Vec<usize>> = (0..4).map(|i| (i * 20..(i + 1) * 20).chain((i == 0).then_some(BG)).collect()).collect();
     let t1: Vec<&Sample> = objs.iter().copied().filter(|s| s.label < 20).collect();
-    print!("\n2. class-incremental, 4 tasks x 20: task-1 objects among task-1 keyframes after each task:");
+    print!("\n2. class-incremental, 4 tasks x 20: task-1 objects, all seen classes competing, after each task:");
     let mut seen: Vec<Vec<usize>> = vec![];
+    let snap = |m: &Mem| -> Vec<Vec<f32>> { m.kfs.iter().filter(|k| k.label < 20 || k.label == BG).map(|k| k.mu.iter().chain(&k.lam).chain([&k.s2]).copied().collect()).collect() };
+    let mut first = vec![];
     for (i, tk) in tasks.iter().enumerate() {
         seen.push(tk.clone());
         let m = coco_learn(cfg, &train, &seen, 1);
-        let p = |x: &[f32]| m.best_where(x, |l| l < 20 || l == BG).0;
-        let seen_objs: Vec<&Sample> = objs.iter().copied().filter(|s| s.label < (i + 1) * 20).collect();
         let pa = |x: &[f32]| m.predict(x);
-        print!(" T{} {:.1} (all seen {:.1})", i + 1, score(&p, &t1), score(&pa, &seen_objs));
+        print!(" T{} {:.1}", i + 1, score(&pa, &t1));
+        if i == 0 {
+            first = snap(&m);
+        } else if i == tasks.len() - 1 {
+            let last = snap(&m);
+            let same = last.iter().filter(|k| first.contains(k)).count();
+            print!(" | joint training {:.1} | task-1 keyframes unchanged after T4: {same}/{}", score(&|x: &[f32]| joint.predict(x), &t1), first.len());
+        }
     }
     println!();
 
@@ -813,15 +834,16 @@ fn coco_main(args: &[String]) {
     let mb = |xs: &[&Sample]| par_map(xs, |s| m.best_where(&s.px, |l| l != BG).1);
     let tr1: Vec<&Sample> = train.iter().filter(|s| s.label < 20).collect();
     let nd = |xs: &[&Sample]| par_map(xs, |s| tr1.iter().map(|a| d2(&a.px, &s.px)).fold(f32::INFINITY, f32::min));
-    println!("\n3. unknown objects (60 unseen classes) vs known (20): AUROC, higher = better");
+    let n_unk = unknown.iter().map(|s| s.label).collect::<std::collections::BTreeSet<_>>().len();
+    println!("\n3. unknown objects ({n_unk} unseen classes in this split) vs known (20): AUROC, higher = better");
     println!("  manifold keyframes, min bits   {:.3}", auroc(&mb(&unknown), &mb(&known)));
+    m.export(&format!("{COCO}memory_t1.bin")).expect("export"); // for open-world detection (coco_detect.py sam ... known=20)
     println!("  1-NN distance                  {:.3}", auroc(&nd(&unknown), &nd(&known)));
 
     // 4. export the full memory for detection
-    let m = coco_learn(cfg, &train, std::slice::from_ref(&all), 1);
     let path = format!("{COCO}memory.bin");
-    m.export(&path).expect("export");
-    println!("\n4. exported {} keyframes to {path} | total {:.0}s", m.keyframes(), t.elapsed().as_secs_f32());
+    joint.export(&path).expect("export");
+    println!("\n4. exported {} keyframes to {path} | total {:.0}s", joint.keyframes(), t.elapsed().as_secs_f32());
 }
 
 pub fn main(args: &[String]) {

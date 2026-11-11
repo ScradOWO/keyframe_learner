@@ -9,19 +9,20 @@ Writes to datasets/coco/feats/ (.f32 = N x D little-endian float32 rows; .tsv = 
   {train,test}_bg     random boxes that overlap no object (IoU < 0.3 and < 50% of any object inside), label 80
   train_pos           proposals with IoU >= 0.7 to an object (that object's label, up to 8 per image)
   train_hneg          proposals that overlap no object (as bg), up to 12 per image, label 80
-  train_part          proposals on part of an object (best IoU < 0.5, not background), up to 12 per image, label 80:
-                      without them half a bear scores as "bear" and detections pile up on object parts (Fast R-CNN
-                      also trains IoU < 0.5 proposals as background)
+  train_part          proposals with best IoU < 0.5 that are not background (parts of an object, or loose boxes
+                      around one), up to 12 per image, label 80, as Fast R-CNN trains IoU < 0.5 proposals as background.
+                      Opt-in for the memory (`manifold coco part`): it pulls real objects into background
   test_prop           proposals on test images (label -1)
 Proposals = whole image + 0.75 / 0.5 sliding windows + up to 1,000 selective-search boxes, the same for train and test.
 Selective search is seeded per image, so every run gives the same boxes.
 
-Run: [COCO_SPLITS=train,test] .venv/bin/python scripts/coco_feats.py [max_images_per_split]
+Run: [COCO_SPLITS=train,test] [COCO_KINDS=gt,bg,...] .venv/bin/python scripts/coco_feats.py [max_images_per_split]
+(COCO_KINDS rewrites only those files; the others are left as they are.)
 """
 import ctypes, json, os, random, sys, time
 from multiprocessing import Pool
 import numpy as np, torch, cv2
-from PIL import Image
+from PIL import Image, ImageOps
 from transformers import AutoModel
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "datasets", "coco")
@@ -46,9 +47,15 @@ def inside(box, obj):
     return iw * ih / (obj[2] * obj[3] + 1e-9)
 
 
+def in_crowd(box, anns):
+    """At least half of the box lies inside a crowd region (COCOeval ignores detections there)."""
+    return any(a["iscrowd"] and inside(a["bbox"], box) >= 0.5 for a in anns)
+
+
 def is_background(box, anns):
-    """IoU < 0.3 with every annotation (crowd included), and no annotation more than half inside the box."""
-    return all(iou(box, a["bbox"]) < 0.3 and inside(box, a["bbox"]) <= 0.5 for a in anns)
+    """IoU < 0.3 with every annotation (crowd included), no annotation more than half inside the box, and not
+    mostly inside a crowd region (a box on one person of a crowd is not background)."""
+    return all(iou(box, a["bbox"]) < 0.3 and inside(box, a["bbox"]) <= 0.5 for a in anns) and not in_crowd(box, anns)
 
 
 def crop_u8(img, box, side=224, ctx=0.1):
@@ -95,10 +102,10 @@ def proposals(path, top=PROPS_PER_IMAGE, seed=1):
 
 def image_job(args):
     """All crops of one image (runs in a worker): returns (image_id, [(kind, box, label)], uint8 crops N x 224 x 224 x 3)."""
-    im, anns, split, cat_idx = args
+    im, anns, split, cat_idx, kinds = args
     path = os.path.join(ROOT, "val2017", im["file_name"])
-    props = proposals(path, seed=im["id"])
-    img = Image.open(path).convert("RGB")
+    props = proposals(path, seed=im["id"]) if {"prop", "pos", "hneg", "part"} & set(kinds) else []
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")  # cv2.imread (proposals) applies EXIF rotation too
     rng = random.Random(im["id"])
     items = []
     for a in anns:
@@ -121,10 +128,11 @@ def image_job(args):
                 P.append(("pos", b, cat_idx[best[1]["category_id"]]))
             elif is_background(b, anns):
                 N.append(("hneg", b, 80))
-            elif best[0] < 0.5 and not best[1]["iscrowd"]:
+            elif best[0] < 0.5 and not best[1]["iscrowd"] and not in_crowd(b, anns):
                 Q.append(("part", b, 80))
         rng.shuffle(P), rng.shuffle(N), rng.shuffle(Q)  # Q last: P and N stay as in earlier runs
         items += P[:POS_PER_IMAGE] + N[:HNEG_PER_IMAGE] + Q[:PART_PER_IMAGE]
+    items = [it for it in items if it[0] in kinds]
     crops = np.stack([crop_u8(img, b) for _, b, _ in items]) if items else np.zeros((0, 224, 224, 3), np.uint8)
     return im["id"], items, crops
 
@@ -169,9 +177,11 @@ def main():
     for split in os.environ.get("COCO_SPLITS", "train,test").split(","):
         imgs = [im for im in images if (im["id"] % 5 == 0) == (split == "test")][:limit]
         kinds = ("gt", "bg", "prop") if split == "test" else ("gt", "bg", "pos", "hneg", "part")
+        want = os.environ.get("COCO_KINDS")
+        kinds = tuple(k for k in kinds if want is None or k in want.split(","))
         out = {k: Writer(f"{split}_{k}") for k in kinds}
         t0, done = time.time(), 0
-        tasks = [(im, by_img.get(im["id"], []), split, cat_idx) for im in imgs]
+        tasks = [(im, by_img.get(im["id"], []), split, cat_idx, kinds) for im in imgs]
         with Pool(min(16, os.cpu_count())) as pool:
             for s in range(0, len(tasks), 32):  # bounded slices keep the crop queue in RAM small
                 for iid, items, crops in pool.imap(image_job, tasks[s : s + 32]):

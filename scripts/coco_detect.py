@@ -2,13 +2,15 @@
 
   .venv/bin/python scripts/coco_detect.py eval [refine] [props=test_prop1000]   COCO mAP on the test images
   .venv/bin/python scripts/coco_detect.py infer IMG [OUT]   boxes on one image, drawn to OUT (default IMG.det.jpg)
+  .venv/bin/python scripts/coco_detect.py sam cal|test [T=30 a=1 theta=0.8 rho=0] [mem=memory_t1.bin known=20]
+      SAM proposals + memory (scripts/sam_props.py first); `sam cal` grids the score settings on calibration images
 
 A proposal's label is its cheapest object keyframe; its score is the bits it saves over the cheapest background
 keyframe (log-likelihood ratio object vs background). Too costly under every object keyframe -> "unknown".
 """
 import json, os, sys
 import numpy as np, torch
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 sys.path.insert(0, os.path.dirname(__file__))
 import coco_feats as cf
@@ -277,8 +279,8 @@ def evaluate(do_refine=False, props="test_prop", refine_top=20, k=3):
     # 1-NN head on the same features and train set (calibration images excluded, like the memory):
     # per-class distance to the nearest train object of that class, background distance to the nearest bg crop
     Tg, tg = read("train_gt"); P, p = read("train_pos")
-    Tb, tb = read("train_bg"); N, n = read("train_hneg"); Q, q = read("train_part")
-    Tg, tg = np.concatenate([Tg, P]), np.concatenate([tg, p]); Tb, tb = np.concatenate([Tb, N, Q]), np.concatenate([tb, n, q])
+    Tb, tb = read("train_bg"); N, n = read("train_hneg")  # the memory's default training set (no part crops)
+    Tg, tg = np.concatenate([Tg, P]), np.concatenate([tg, p]); Tb, tb = np.concatenate([Tb, N]), np.concatenate([tb, n])
     Tg, tg, Tb = normalize(Tg[~is_cal(tg)]), torch.as_tensor(tg[~is_cal(tg), 5].astype(int), device=DEV), normalize(Tb[~is_cal(tb)])
     D, Db = [], []
     for i in range(0, len(Xn), 2048):
@@ -338,7 +340,8 @@ def evaluate(do_refine=False, props="test_prop", refine_top=20, k=3):
                 bx, sc, lb = bx[keep], sc[keep], lb[keep]
             dets += [{"image_id": i, "category_id": meta["cats"][l], "bbox": [float(v) for v in b], "score": float(c)} for b, c, l in zip(bx, sc, lb)]
             # image level: classes named with score > 0 (label beats background) vs classes present (>= 32^2)
-            pred, true = {meta["cats"][l] for l, c in zip(lb, sc) if c > 0}, truth[i]
+            # classes present only as small (< 32^2) or crowd objects are neither right nor wrong (COCOeval ignores them)
+            pred, true = {meta["cats"][l] for l, c in zip(lb, sc) if c > 0} - ignored[i], truth[i]
             hit, n_true, n_pred = hit + len(pred & true), n_true + len(true), n_pred + len(pred)
         E = COCOeval(gt, gt.loadRes(dets), "bbox")
         E.params.imgIds = img_ids
@@ -349,6 +352,7 @@ def evaluate(do_refine=False, props="test_prop", refine_top=20, k=3):
         return E.stats[0] * 100, E.stats[1] * 100, 100 * hit / max(n_true, 1), 100 * hit / max(n_pred, 1)
 
     truth = {i: {a["category_id"] for a in gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False)) if a["area"] >= cf.MIN_AREA} for i in img_ids}
+    ignored = {i: {a["category_id"] for a in gt.loadAnns(gt.getAnnIds(imgIds=i))} - truth[i] for i in img_ids}
     every = np.ones(len(rows), bool)
     kf1, kfk = candidates(L, bb, 1), candidates(L, bb, k)
     nn1, nnk = candidates(D, Db, 1), candidates(D, Db, k)
@@ -373,8 +377,9 @@ def infer(path, out=None, top=15):
     t_unk, t_bg = unknown_threshold(m)
     from transformers import AutoModel
     model = AutoModel.from_pretrained(cf.MODEL, dtype=torch.float16).to(DEV).eval()
-    img = Image.open(path).convert("RGB")
-    boxes = cf.proposals(path)
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")  # cv2.imread (proposals) applies EXIF rotation too
+    stem = os.path.splitext(os.path.basename(path))[0]
+    boxes = cf.proposals(path, seed=int(stem) if stem.isdigit() else 1)  # COCO file names are image ids: same boxes as eval
     with torch.no_grad():
         X = torch.cat([model(pixel_values=torch.from_numpy(np.stack([cf.crop(img, b) for b in boxes[i : i + 128]])).to(DEV, torch.float16)).pooler_output.float() for i in range(0, len(boxes), 128)])
     lab, score, bo = decide(m, bits(m, normalize(X)))
@@ -401,10 +406,118 @@ def infer(path, out=None, top=15):
     print(f"{len(boxes)} proposals -> {len(k)} detections, drawn to {out}")
 
 
+def iou_mat(A, B):
+    """IoU of every xywh box in A with every xywh box in B (len(A) x len(B))."""
+    iw = np.clip(np.minimum((A[:, 0] + A[:, 2])[:, None], (B[:, 0] + B[:, 2])[None]) - np.maximum(A[:, 0][:, None], B[:, 0][None]), 0, None)
+    ih = np.clip(np.minimum((A[:, 1] + A[:, 3])[:, None], (B[:, 1] + B[:, 3])[None]) - np.maximum(A[:, 1][:, None], B[:, 1][None]), 0, None)
+    inter = iw * ih
+    return inter / (A[:, 2:].prod(1)[:, None] + B[:, 2:].prod(1)[None] - inter + 1e-9)
+
+
+def sam_eval(split, mem="memory.bin", known=NC, configs=((30.0, 1.0, 0.8, 0.0),)):
+    """The project plan's pipeline: SAM proposals (scripts/sam_props.py) say where, the keyframe memory says what.
+    Score = sigmoid(bits saved over background / T) x SAM predicted IoU ^ a (T = 0: SAM only). A mask with >= theta
+    of its area inside a bigger, credible (bits saved > 0, score >= rho x its own) mask of the same label is a part of
+    that object and is dropped (the plan's same-label merge); so is an unknown mask inside a known one. Then per-class
+    NMS 0.5, top 100 per image. known < 80: the memory knows classes 0..known-1 only (memory_t1.bin): AP over known
+    classes, unknown recall (U-recall: unknown-class objects hit at IoU >= 0.5 by an 'unknown' mask) and A-OSE
+    (unknown-class objects hit by a known-class detection with bits saved > 0). Objects >= 32^2 throughout."""
+    from pycocotools.coco import COCO
+    from pycocotools.cocoeval import COCOeval
+    from pycocotools import mask as mask_util
+    import contextlib, io, torchvision
+    meta = json.load(open(os.path.join(FEATS, "meta.json"))); cats = meta["cats"]
+    gt = COCO(os.path.join(cf.ROOT, "annotations", "instances_val2017.json"))
+    m = load_memory(os.path.join(FEATS, mem))
+    X, rows = read(f"{split}_sam")
+    recs = {}
+    for line in open(os.path.join(cf.ROOT, "sam", f"{split}.jsonl")):
+        r = json.loads(line); recs[r["id"]] = r
+    img_ids = sorted(recs)
+    L, bb = class_bits(m, normalize(X)); del X
+    lab = L.argmin(1); bo = L[np.arange(len(L)), lab]; saved = bb - bo
+    t_unk, t_bg = unknown_threshold(m)
+    lab = np.where((bo > t_unk) & (bb > t_bg), -1, lab)
+    sam_iou, area = rows[:, 6], np.array([recs[int(r[0])]["area"][int(r[7])] for r in rows], float)
+    by = {}
+    for j, r in enumerate(rows):
+        by.setdefault(int(r[0]), []).append(j)
+    by = {i: np.array(s) for i, s in by.items()}
+    C, best_iou, best_lab = {}, np.zeros(len(rows)), np.full(len(rows), -1)
+    cidx = {c: i for i, c in enumerate(cats)}
+    for i, s in by.items():
+        h, w = gt.imgs[i]["height"], gt.imgs[i]["width"]
+        R = [{"size": [h, w], "counts": recs[i]["rle"][int(rows[j, 7])].encode()} for j in s]
+        C[i] = np.asarray(mask_util.iou(R, R, [1] * len(R))).reshape(len(s), len(s))  # [a, b] = share of a inside b
+        anns = gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False))
+        if anns:
+            M = iou_mat(rows[s, 1:5], np.array([a["bbox"] for a in anns], float))
+            best_iou[s], best_lab[s] = M.max(1), np.array([cidx[anns[k]["category_id"]] for k in M.argmax(1)])
+    known_cats = set(cats[:known])
+    truth = {i: {a["category_id"] for a in gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False)) if a["area"] >= cf.MIN_AREA} & known_cats for i in img_ids}
+    ignored = {i: ({a["category_id"] for a in gt.loadAnns(gt.getAnnIds(imgIds=i))} & known_cats) - truth[i] for i in img_ids}
+    unk_gt = {i: np.array([a["bbox"] for a in gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False)) if a["area"] >= cf.MIN_AREA and a["category_id"] not in known_cats], float).reshape(-1, 4) for i in img_ids}
+    n_unk = sum(len(v) for v in unk_gt.values())
+    print(f"{split}: {len(img_ids)} images | {len(rows)} SAM proposals ({len(rows) / len(img_ids):.0f}/image) | memory {mem}, {known} known classes"
+          f" | unknown: object bits > {t_unk:.0f} and background bits > {t_bg:.0f} -> {100 * (lab < 0).mean():.1f}% of proposals"
+          + (f" | {n_unk} unknown-class objects" if known < NC else ""))
+
+    def run(lab, score, theta, rho):
+        keep = np.ones(len(rows), bool)
+        if theta:
+            for i, s in by.items():
+                l, ar, sc, c = lab[s], area[s], score[s], C[i]
+                same = (l[None, :] == l[:, None]) | ((l[:, None] < 0) & (l[None, :] >= 0))
+                part = same & (c >= theta) & (ar[None, :] > ar[:, None]) & (saved[s][None, :] > 0) & (sc[None, :] >= rho * sc[:, None])
+                keep[s] = ~part.any(1)
+        dets, hit, n_true, n_pred, u_hit, aose, n_unk_det = [], 0, 0, 0, 0, 0, 0
+        for i in img_ids:
+            s = by.get(i, np.zeros(0, int))
+            s = s[keep[s]]
+            k = s[lab[s] >= 0]
+            if len(k):
+                b = torch.tensor(rows[k, 1:5], dtype=torch.float32); b[:, 2:] += b[:, :2]
+                k = k[torchvision.ops.batched_nms(b, torch.tensor(score[k], dtype=torch.float32), torch.tensor(lab[k]), 0.5).numpy()[:100]]
+            dets += [{"image_id": i, "category_id": cats[int(lab[j])], "bbox": [float(v) for v in rows[j, 1:5]], "score": float(score[j])} for j in k]
+            pred = {cats[int(lab[j])] for j in k if saved[j] > 0} - ignored[i]
+            hit, n_true, n_pred = hit + len(pred & truth[i]), n_true + len(truth[i]), n_pred + len(pred)
+            u = s[lab[s] < 0]
+            n_unk_det += len(u)
+            if known < NC and len(unk_gt[i]):
+                if len(u):
+                    u_hit += (iou_mat(unk_gt[i], rows[u, 1:5]).max(1) >= 0.5).sum()
+                kk = k[saved[k] > 0]
+                if len(kk):
+                    aose += (iou_mat(unk_gt[i], rows[kk, 1:5]).max(1) >= 0.5).sum()
+        E = COCOeval(gt, gt.loadRes(dets), "bbox")
+        E.params.imgIds, E.params.catIds = img_ids, cats[:known]
+        E.params.areaRng = [[32 ** 2, 1e10]] * 4
+        with contextlib.redirect_stdout(io.StringIO()):
+            E.evaluate(); E.accumulate(); E.summarize()
+        return E.stats[0] * 100, E.stats[1] * 100, 100 * hit / max(n_true, 1), 100 * hit / max(n_pred, 1), 100 * u_hit / max(n_unk, 1), aose, n_unk_det / len(img_ids), len(dets) / len(img_ids)
+
+    print("score                                        mAP   AP50 | image classes rec  prec" + (" | U-recall  A-OSE  unknowns/img" if known < NC else "") + " | dets/img")
+    show = lambda name, r: print(f"{name:<44}{r[0]:5.1f}  {r[1]:5.1f} |        {r[2]:5.1f} {r[3]:5.1f}" + (f" | {r[4]:7.1f}  {r[5]:5d}  {r[6]:7.1f}" if known < NC else "") + f" | {r[7]:5.1f}", flush=True)
+    ok = best_iou >= 0.5
+    show("oracle label + IoU (ceiling of SAM boxes)", run(np.where(ok, best_lab, -1), best_iou, None, 0))
+    show("memory label, oracle objectness (IoU)", run(lab, best_iou, None, 0))
+    for T, a, theta, rho in configs:
+        score = (1 / (1 + np.exp(-np.clip(saved / T, -50, 50))) if T else np.ones(len(rows))) * sam_iou ** a
+        show(f"T={T:g} a={a:g} theta={theta or 0:g} rho={rho:g}", run(lab, score, theta, rho))
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["eval"]:
         kw = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)
         evaluate("refine" in sys.argv[2:], kw.get("props", "test_prop"))
+    elif sys.argv[1:2] == ["sam"]:
+        # sam cal: grid on calibration images; sam test T=.. a=.. theta=.. rho=..: one setting on test; mem=memory_t1.bin known=20: open world
+        kw = dict(a.split("=", 1) for a in sys.argv[3:] if "=" in a)
+        if sys.argv[2] == "cal" and not {"T", "a", "theta", "rho"} & set(kw):
+            grid = [(T, a, th, rho) for T in (0.0, 10.0, 30.0, 100.0) for a in (0.0, 1.0) for th in (0.0, 0.8) for rho in ((0.0, 1.0) if th else (0.0,)) if T or a]
+        else:
+            grid = [(float(kw.get("T", 30)), float(kw.get("a", 1)), float(kw.get("theta", 0.8)), float(kw.get("rho", 0)))]
+        sam_eval(sys.argv[2], kw.get("mem", "memory.bin"), int(kw.get("known", NC)), grid)
     elif sys.argv[1:2] == ["infer"]:
         infer(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     else:
