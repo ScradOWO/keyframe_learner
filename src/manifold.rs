@@ -35,6 +35,7 @@ pub struct Cfg {
     pub fast: bool, // speedup: bits from cached dots (u.x, x.mu) in 8-lane loops
     pub par: bool,  // speedup: exam over all cores
     pub short: usize, // speedup: score only the `short` keyframes whose anchor fly-hash overlaps x most (0 = all)
+    pub shrink: f32,  // pseudo-count k: patch variances shrink toward isotropic by k / (n + k) (0 = plain PPCA)
 }
 
 struct Kf {
@@ -138,7 +139,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// Fit (mu, top-r directions, variances) to points by subspace iteration on the delta covariance.
-fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, rng: &mut Rng) -> Kf {
+fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mut Rng) -> Kf {
     let (n, d) = (pts.len(), pts[0].len());
     let mut mu = vec![0f32; d];
     for p in &pts {
@@ -169,7 +170,11 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, rng: &mut Rng) -> Kf 
     }
     let mut lam: Vec<f32> = q.iter().map(|u| del.iter().map(|v| dot(v, u).powi(2)).sum::<f32>() / n as f32).collect();
     let s2 = ((tot - lam.iter().sum::<f32>()) / (d - r) as f32).max(1e-4);
-    lam.iter_mut().for_each(|l| *l = l.max(s2 * 1.0001));
+    // Shrinkage (Ledoit-Wolf style, as a conjugate prior with `shrink` pseudo-points): in-sample PPCA overstates the
+    // variance along fitted directions and understates it off them, so held-out points look far costlier than members.
+    let (b, v) = (shrink / (n as f32 + shrink), tot / d as f32);
+    let s2 = (1.0 - b) * s2 + b * v;
+    lam.iter_mut().for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
     let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
     let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![], hash: vec![] };
     k.cache();
@@ -215,8 +220,8 @@ fn split_patch(k: &Kf, cfg: Cfg, n_label: usize, rng: &mut Rng) -> Option<(Kf, K
     if pa.len() < YOUNG || pb.len() < YOUNG {
         return None;
     }
-    let x = fit(k.label, pa.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, rng);
-    let y = fit(k.label, pb.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, rng);
+    let x = fit(k.label, pa.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, cfg.shrink, rng);
+    let y = fit(k.label, pb.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, cfg.shrink, rng);
     (total_bits(&x, cfg.q, n_label) + total_bits(&y, cfg.q, n_label) < total_bits(k, cfg.q, n_label)).then_some((x, y))
 }
 
@@ -227,20 +232,20 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
     let merged0 = kfs.len() - 1;
     let n_label: usize = kfs.iter().map(|k| k.n()).sum();
     let mut kfs: Vec<Kf> = if cfg.one {
-        vec![fit(label, kfs.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, &mut rng)]
+        vec![fit(label, kfs.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, cfg.shrink, &mut rng)]
     } else {
         // Keyframes too small to hold a patch are folded into their nearest big one before MDL merging;
         // otherwise thousands of singletons either survive as noise or drag MDL into one patch per class.
         let (big, small): (Vec<Kf>, Vec<Kf>) = kfs.into_iter().partition(|k| k.n() >= YOUNG);
         if big.is_empty() {
-            vec![fit(label, small.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, &mut rng)]
+            vec![fit(label, small.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, cfg.shrink, &mut rng)]
         } else {
             let mut pts: Vec<Vec<Vec<f32>>> = big.iter().map(|k| k.points()).collect();
             for k in &small {
                 let j = (0..big.len()).min_by(|&a, &b| d2(&big[a].mu, &k.mu).total_cmp(&d2(&big[b].mu, &k.mu))).unwrap();
                 pts[j].extend(k.points());
             }
-            pts.into_iter().map(|p| fit(label, p, cfg.r, cfg.z, &mut rng)).collect()
+            pts.into_iter().map(|p| fit(label, p, cfg.r, cfg.z, cfg.shrink, &mut rng)).collect()
         }
     };
     let mut merged = if cfg.one { merged0 } else { 0 };
@@ -280,7 +285,7 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
             }
             let mut pts = kfs[a].points();
             pts.extend(kfs[b].points());
-            let m = fit(kfs[a].label, pts, cfg.r, cfg.z, &mut rng);
+            let m = fit(kfs[a].label, pts, cfg.r, cfg.z, cfg.shrink, &mut rng);
             if total_bits(&m, cfg.q, n_label) < total_bits(&kfs[a], cfg.q, n_label) + total_bits(&kfs[b], cfg.q, n_label) {
                 done[a] = true;
                 done[b] = true;
@@ -416,7 +421,7 @@ impl Mem {
                 self.pframes += 1;
                 if self.kfs[j].n() >= self.kfs[j].next_fit {
                     let k = self.kfs.swap_remove(j);
-                    let f = fit(k.label, k.points(), self.cfg.r, self.cfg.z, &mut self.rng);
+                    let f = fit(k.label, k.points(), self.cfg.r, self.cfg.z, self.cfg.shrink, &mut self.rng);
                     self.kfs.push(f);
                 }
                 return;
@@ -701,26 +706,61 @@ fn coco_learn(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64) -> Me
 fn coco_main(args: &[String]) {
     let t = Instant::now();
     let kv = |k: &str, d: f32| args.iter().find_map(|a| a.strip_prefix(&format!("{k}="))).map_or(d, |v| v.parse().expect("bad number"));
-    let mut cfg = Cfg { r: kv("r", 16.0) as usize, z: kv("z", 3.0), q: kv("q", 0.25), one: false, fast: true, par: true, short: 0 };
-    let (mut train, mut test) = (coco_read("train_gt"), coco_read("test_gt"));
-    train.extend(coco_read("train_bg"));
-    if !args.iter().any(|a| a == "nohard") {
-        // proposal-based crops: IoU >= 0.7 positives, hard negatives that overlap no object
-        train.extend(coco_read("train_pos"));
-        train.extend(coco_read("train_hneg"));
-    }
-    // train images with id % 10 == 1 are the calibration / validation split: never learned (coco_feats.py)
+    let mut cfg = Cfg { r: kv("r", 16.0) as usize, z: kv("z", 3.0), q: kv("q", 4.0), one: false, fast: true, par: true, short: 0, shrink: kv("shrink", 300.0) };
+    // train images with id % 10 == 1 are the calibration / validation split: never learned (coco_feats.py);
+    // its labelled and background boxes are the validation set
     let cal = |s: &Sample| s.group.parse::<u64>().unwrap() % 10 == 1;
-    let (held, train): (Vec<Sample>, Vec<Sample>) = train.into_iter().partition(|s| cal(s));
-    if args.iter().any(|a| a == "val") {
-        test = held; // tune on the calibration split, never on test
+    let hard = !args.iter().any(|a| a == "nohard"); // proposal-based crops: IoU >= 0.7 positives, hard negatives
+    let (mut train, mut held) = (vec![], vec![]);
+    for name in ["train_gt", "train_bg", "train_pos", "train_hneg"] {
+        if hard || name.ends_with("gt") || name.ends_with("bg") {
+            for s in coco_read(name) {
+                if !cal(&s) {
+                    train.push(s);
+                } else if name.ends_with("gt") || name.ends_with("bg") {
+                    held.push(s);
+                }
+            }
+        }
     }
-    test.extend(coco_read("test_bg"));
+    let tune = args.iter().any(|a| a == "tune");
+    let test = if tune || args.iter().any(|a| a == "val") {
+        held // tune on the calibration split, never on test
+    } else {
+        let mut t = coco_read("test_gt");
+        t.extend(coco_read("test_bg"));
+        t
+    };
     let d = train[0].px.len();
     println!("COCO val2017 boxes, DINOv2 {d}-d | train {} | test {} | {cfg:?} | loaded {:.1}s", train.len(), test.len(), t.elapsed().as_secs_f32());
     let objs: Vec<&Sample> = test.iter().filter(|s| s.label != BG).collect();
     let bgs: Vec<&Sample> = test.iter().filter(|s| s.label == BG).collect();
     let score = |pred: &(dyn Fn(&[f32]) -> usize + Sync), xs: &[&Sample]| 100.0 * par_map(xs, |s| (pred(&s.px) == s.label) as usize).iter().sum::<usize>() as f32 / xs.len() as f32;
+
+    if tune {
+        // in-sample vs held-out bits of each object's best keyframe: the overfitting gap
+        let tro: Vec<&Sample> = train.iter().filter(|s| s.label != BG).step_by(20).collect();
+        println!("calibration split | objects 81-way | objects 80-way | background | median bits train / held | keyframes | s");
+        let mut grid = vec![];
+        for q in [4.0, 16.0, 64.0] {
+            for k in [300.0, 1000.0, 3000.0] {
+                grid.push(Cfg { q, shrink: k, ..cfg });
+            }
+        }
+        let med = |mut v: Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        };
+        for c in grid {
+            let t0 = Instant::now();
+            let m = coco_learn(c, &train, &[(0..=BG).collect()], 1);
+            let p = |x: &[f32]| m.predict(x);
+            let po = |x: &[f32]| m.best_where(x, |l| l != BG).0;
+            let gap = |xs: &[&Sample]| med(par_map(xs, |s| m.best_where(&s.px, |l| l == s.label).1));
+            println!("  {} q={:<4} shrink={:<5} {:5.1} | {:5.1} | {:5.1} | {:6.0} / {:6.0} | {:>4} | {:.0}", if c.one { "one  " } else { "multi" }, c.q, c.shrink, score(&p, &objs), score(&po, &objs), score(&p, &bgs), gap(&tro), gap(&objs), m.keyframes(), t0.elapsed().as_secs_f32());
+        }
+        return;
+    }
 
     // 1. closed set: all 80 classes + background at once
     let all: Vec<usize> = (0..=BG).collect();
@@ -794,10 +834,10 @@ pub fn main(args: &[String]) {
         let (grades, test) = split(&data, true);
         let mut cfgs = vec![];
         for r in [8, 16] {
-            cfgs.push(Cfg { r, z: 2.0, q: 1.0, one: true, fast: false, par: false, short: 0 });
+            cfgs.push(Cfg { r, z: 2.0, q: 1.0, one: true, fast: false, par: false, short: 0, shrink: 0.0 });
             for z in [2.0, 3.0] {
                 for q in [0.25, 1.0, 4.0] {
-                    cfgs.push(Cfg { r, z, q, one: false, fast: false, par: false, short: 0 });
+                    cfgs.push(Cfg { r, z, q, one: false, fast: false, par: false, short: 0, shrink: 0.0 });
                 }
             }
         }
@@ -814,7 +854,7 @@ pub fn main(args: &[String]) {
         return;
     }
     let seeds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(3);
-    let cfg = Cfg { r: kv("r", 8.0) as usize, z: kv("z", 2.0), q: kv("q", 1.0), one: args.iter().any(|a| a == "one"), fast: args.iter().any(|a| a == "fast"), par: args.iter().any(|a| a == "par"), short: kv("short", 0.0) as usize };
+    let cfg = Cfg { r: kv("r", 8.0) as usize, z: kv("z", 2.0), q: kv("q", 1.0), one: args.iter().any(|a| a == "one"), fast: args.iter().any(|a| a == "fast"), par: args.iter().any(|a| a == "par"), short: kv("short", 0.0) as usize, shrink: kv("shrink", 0.0) };
     println!("exam, cfg {cfg:?}, seeds 1..={seeds} (letters / digits, 36-way, %)");
     let fly = args.iter().any(|a| a == "fly");
     for seed in 1..=seeds {
@@ -854,7 +894,7 @@ mod tests {
         let mut rng = Rng::new(3);
         let v = |rng: &mut Rng| -> Vec<f32> { (0..300).map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32).collect() };
         let pts: Vec<Vec<f32>> = (0..80).map(|_| v(&mut rng)).collect();
-        let k = fit(0, pts, 6, 1.0, &mut rng);
+        let k = fit(0, pts, 6, 1.0, 0.0, &mut rng);
         for _ in 0..5 {
             let x = v(&mut rng);
             assert!((k.bits(&x) - k.bits_fast(&x, dot8(&x, &x))).abs() < 1e-3 * k.bits(&x).abs().max(1.0));
@@ -866,7 +906,7 @@ mod tests {
         let mut rng = Rng::new(7);
         let code = |rng: &mut Rng| -> Vec<f32> { (0..512).map(|_| if rng.below(8) == 0 { 1.0 } else { 0.0 }).collect() };
         let pts: Vec<Vec<f32>> = (0..60).map(|_| code(&mut rng)).collect();
-        let k = fit(0, pts, 4, 1.0, &mut rng);
+        let k = fit(0, pts, 4, 1.0, 0.0, &mut rng);
         for _ in 0..5 {
             let x = code(&mut rng);
             let h: Vec<u32> = (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect();
