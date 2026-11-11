@@ -4,6 +4,7 @@
   .venv/bin/python scripts/coco_detect.py infer IMG [OUT]   boxes on one image, drawn to OUT (default IMG.det.jpg)
   .venv/bin/python scripts/coco_detect.py sam cal|test [T=30 a=1 theta=0.8 rho=0] [mem=memory_t1.bin known=20]
       SAM proposals + memory (scripts/sam_props.py first); `sam cal` grids the score settings on calibration images
+  .venv/bin/python scripts/coco_detect.py show test|cal OUT_DIR ID [ID ...]   SAM + memory detections drawn, from saved masks
 
 A proposal's label is its cheapest object keyframe; its score is the bits it saves over the cheapest background
 keyframe (log-likelihood ratio object vs background). Too costly under every object keyframe -> "unknown".
@@ -414,6 +415,34 @@ def iou_mat(A, B):
     return inter / (A[:, 2:].prod(1)[:, None] + B[:, 2:].prod(1)[None] - inter + 1e-9)
 
 
+def sam_score(saved, sam_iou, T, a):
+    """Detection score of a SAM mask: sigmoid(bits saved over background / T) x SAM predicted IoU ^ a (T = 0: SAM only)."""
+    return (1 / (1 + np.exp(-np.clip(saved / T, -50, 50))) if T else np.ones(len(saved))) * sam_iou ** a
+
+
+def sam_parts(lab, saved, score, area, C, theta, rho):
+    """Masks of one image that are parts: >= theta of the mask inside a bigger, credible (bits saved > 0, score >= rho x
+    its own) mask of the same label, or an unknown mask inside a known one. C[a, b] = share of mask a inside mask b."""
+    same = (lab[None, :] == lab[:, None]) | ((lab[:, None] < 0) & (lab[None, :] >= 0))
+    return (same & (C >= theta) & (area[None, :] > area[:, None]) & (saved[None, :] > 0) & (score[None, :] >= rho * score[:, None])).any(1)
+
+
+def sam_load(split):
+    """SAM proposals of a split: features, rows (image_id x y w h -1 sam_iou mask_index), per-image records with RLE masks."""
+    X, rows = read(f"{split}_sam")
+    recs = {}
+    for line in open(os.path.join(cf.ROOT, "sam", f"{split}.jsonl")):
+        r = json.loads(line); recs[r["id"]] = r
+    return X, rows, recs
+
+
+def containment(rec, idx, h, w):
+    """C[a, b] = share of mask idx[a] inside mask idx[b] (COCO mask IoU with b marked crowd = intersection / area of a)."""
+    from pycocotools import mask as mask_util
+    R = [{"size": [h, w], "counts": rec["rle"][int(j)].encode()} for j in idx]
+    return np.asarray(mask_util.iou(R, R, [1] * len(R))).reshape(len(R), len(R))
+
+
 def sam_eval(split, mem="memory.bin", known=NC, configs=((30.0, 1.0, 0.8, 0.0),)):
     """The project plan's pipeline: SAM proposals (scripts/sam_props.py) say where, the keyframe memory says what.
     Score = sigmoid(bits saved over background / T) x SAM predicted IoU ^ a (T = 0: SAM only). A mask with >= theta
@@ -424,15 +453,11 @@ def sam_eval(split, mem="memory.bin", known=NC, configs=((30.0, 1.0, 0.8, 0.0),)
     (unknown-class objects hit by a known-class detection with bits saved > 0). Objects >= 32^2 throughout."""
     from pycocotools.coco import COCO
     from pycocotools.cocoeval import COCOeval
-    from pycocotools import mask as mask_util
     import contextlib, io, torchvision
     meta = json.load(open(os.path.join(FEATS, "meta.json"))); cats = meta["cats"]
     gt = COCO(os.path.join(cf.ROOT, "annotations", "instances_val2017.json"))
     m = load_memory(os.path.join(FEATS, mem))
-    X, rows = read(f"{split}_sam")
-    recs = {}
-    for line in open(os.path.join(cf.ROOT, "sam", f"{split}.jsonl")):
-        r = json.loads(line); recs[r["id"]] = r
+    X, rows, recs = sam_load(split)
     img_ids = sorted(recs)
     L, bb = class_bits(m, normalize(X)); del X
     lab = L.argmin(1); bo = L[np.arange(len(L)), lab]; saved = bb - bo
@@ -446,9 +471,7 @@ def sam_eval(split, mem="memory.bin", known=NC, configs=((30.0, 1.0, 0.8, 0.0),)
     C, best_iou, best_lab = {}, np.zeros(len(rows)), np.full(len(rows), -1)
     cidx = {c: i for i, c in enumerate(cats)}
     for i, s in by.items():
-        h, w = gt.imgs[i]["height"], gt.imgs[i]["width"]
-        R = [{"size": [h, w], "counts": recs[i]["rle"][int(rows[j, 7])].encode()} for j in s]
-        C[i] = np.asarray(mask_util.iou(R, R, [1] * len(R))).reshape(len(s), len(s))  # [a, b] = share of a inside b
+        C[i] = containment(recs[i], rows[s, 7], gt.imgs[i]["height"], gt.imgs[i]["width"])
         anns = gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False))
         if anns:
             M = iou_mat(rows[s, 1:5], np.array([a["bbox"] for a in anns], float))
@@ -466,10 +489,7 @@ def sam_eval(split, mem="memory.bin", known=NC, configs=((30.0, 1.0, 0.8, 0.0),)
         keep = np.ones(len(rows), bool)
         if theta:
             for i, s in by.items():
-                l, ar, sc, c = lab[s], area[s], score[s], C[i]
-                same = (l[None, :] == l[:, None]) | ((l[:, None] < 0) & (l[None, :] >= 0))
-                part = same & (c >= theta) & (ar[None, :] > ar[:, None]) & (saved[s][None, :] > 0) & (sc[None, :] >= rho * sc[:, None])
-                keep[s] = ~part.any(1)
+                keep[s] = ~sam_parts(lab[s], saved[s], score[s], area[s], C[i], theta, rho)
         dets, hit, n_true, n_pred, u_hit, aose, n_unk_det = [], 0, 0, 0, 0, 0, 0
         for i in img_ids:
             s = by.get(i, np.zeros(0, int))
@@ -502,8 +522,63 @@ def sam_eval(split, mem="memory.bin", known=NC, configs=((30.0, 1.0, 0.8, 0.0),)
     show("oracle label + IoU (ceiling of SAM boxes)", run(np.where(ok, best_lab, -1), best_iou, None, 0))
     show("memory label, oracle objectness (IoU)", run(lab, best_iou, None, 0))
     for T, a, theta, rho in configs:
-        score = (1 / (1 + np.exp(-np.clip(saved / T, -50, 50))) if T else np.ones(len(rows))) * sam_iou ** a
+        score = sam_score(saved, sam_iou, T, a)
         show(f"T={T:g} a={a:g} theta={theta or 0:g} rho={rho:g}", run(lab, score, theta, rho))
+
+
+def sam_show(split, ids, out_dir, mem="memory.bin", T=30.0, a=1.0, theta=0.8, rho=1.0, top=15):
+    """Draw SAM + memory detections for images of a split from the saved masks and features (no SAM rerun): known
+    detections (bits saved > 0, parts dropped, per-class NMS, best `top`) filled with their mask, plus up to 3 unknowns
+    that overlap no known detection (orange). Prints what was found next to the ground-truth classes."""
+    from pycocotools import mask as mask_util
+    from pycocotools.coco import COCO
+    import torchvision
+    meta = json.load(open(os.path.join(FEATS, "meta.json"))); cats = meta["cats"]
+    names = {int(k): v for k, v in meta["names"].items()}
+    gt = COCO(os.path.join(cf.ROOT, "annotations", "instances_val2017.json"))
+    m = load_memory(os.path.join(FEATS, mem))
+    X, rows, recs = sam_load(split)
+    sel = np.flatnonzero(np.isin(rows[:, 0].astype(int), ids))
+    X, rows = X[sel], rows[sel]
+    L, bb = class_bits(m, normalize(X))
+    lab = L.argmin(1); bo = L[np.arange(len(L)), lab]; saved = bb - bo
+    t_unk, t_bg = unknown_threshold(m)
+    unk = (bo > t_unk) & (bb > t_bg)
+    lab = np.where(unk, -1, lab)
+    score = sam_score(saved, rows[:, 6], T, a)
+    os.makedirs(out_dir, exist_ok=True)
+    for i in ids:
+        s = np.flatnonzero(rows[:, 0] == i)
+        im = gt.imgs[i]; h, w = im["height"], im["width"]
+        area = np.array([recs[i]["area"][int(j)] for j in rows[s, 7]], float)
+        part = sam_parts(lab[s], saved[s], score[s], area, containment(recs[i], rows[s, 7], h, w), theta, rho)
+        k = s[~part & (lab[s] >= 0) & (saved[s] > 0)]
+        if len(k):
+            b = torch.tensor(rows[k, 1:5], dtype=torch.float32); b[:, 2:] += b[:, :2]
+            k = k[torchvision.ops.batched_nms(b, torch.tensor(score[k], dtype=torch.float32), torch.tensor(lab[k]), 0.5).numpy()[:top]]
+        u = s[~part & (lab[s] < 0)]
+        u = u[np.argsort(-(bb[u] - t_bg))]
+        u = [j for j in u if all(cf.iou(rows[j, 1:5], rows[q, 1:5]) < 0.3 for q in k)][:3]
+        img = Image.open(os.path.join(cf.ROOT, "val2017", im["file_name"])).convert("RGB")
+        over = np.asarray(img, np.float32).copy()
+        for j in list(k) + u:
+            mk = mask_util.decode({"size": [h, w], "counts": recs[i]["rle"][int(rows[j, 7])].encode()}).astype(bool)
+            col = np.array((255, 160, 0) if lab[j] < 0 else [(37 * (lab[j] + 1)) % 200 + 40, (91 * (lab[j] + 3)) % 200 + 40, (53 * (lab[j] + 7)) % 200 + 40], np.float32)
+            over[mk] = 0.55 * over[mk] + 0.45 * col
+        img = Image.fromarray(over.astype(np.uint8))
+        draw = ImageDraw.Draw(img)
+        for j in list(k) + u:
+            x, y, bw, bh = rows[j, 1:5]
+            name = "unknown" if lab[j] < 0 else names[cats[int(lab[j])]]
+            col = (255, 160, 0) if lab[j] < 0 else (255, 255, 255)
+            draw.rectangle([x, y, x + bw, y + bh], outline=col, width=2)
+            draw.rectangle([x, y, x + 7 * len(name) + 6, y + 12], fill=(0, 0, 0))
+            draw.text((x + 3, y), name, fill=col)
+        out = os.path.join(out_dir, f"{i:012d}.sam.jpg")
+        img.save(out, quality=92)
+        found = sorted({names[cats[int(lab[j])]] for j in k})
+        truth = sorted({names[a["category_id"]] for a in gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False)) if a["area"] >= cf.MIN_AREA})
+        print(f"{i}: {len(s)} SAM masks -> {len(k)} known + {len(u)} unknown | found {found} | truth {truth} -> {out}")
 
 
 if __name__ == "__main__":
@@ -518,6 +593,9 @@ if __name__ == "__main__":
         else:
             grid = [(float(kw.get("T", 30)), float(kw.get("a", 1)), float(kw.get("theta", 0.8)), float(kw.get("rho", 0)))]
         sam_eval(sys.argv[2], kw.get("mem", "memory.bin"), int(kw.get("known", NC)), grid)
+    elif sys.argv[1:2] == ["show"]:
+        # show test|cal OUT_DIR ID [ID ...]: SAM + memory detections drawn from saved masks and features
+        sam_show(sys.argv[2], [int(v) for v in sys.argv[4:]], sys.argv[3])
     elif sys.argv[1:2] == ["infer"]:
         infer(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     else:

@@ -687,9 +687,14 @@ fn par_map<T: Sync, R: Send>(xs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
 
 /// Learn `train` (classes in the order given by `tasks`, sleep after each task).
 fn coco_learn(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64) -> Mem {
+    coco_learn_each(cfg, train, tasks, seed, |_, _| {})
+}
+
+/// coco_learn, calling `after(task index, memory)` once each task has been learned and slept.
+fn coco_learn_each(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64, mut after: impl FnMut(usize, &Mem)) -> Mem {
     let mut m = Mem::new(cfg, seed);
     let mut rng = Rng::new(seed ^ 0xC0C0);
-    for t in tasks {
+    for (i, t) in tasks.iter().enumerate() {
         let mut g: Vec<&Sample> = train.iter().filter(|s| t.contains(&s.label)).collect();
         for i in (1..g.len()).rev() {
             g.swap(i, rng.below(i + 1));
@@ -698,6 +703,7 @@ fn coco_learn(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64) -> Me
             m.learn(&s.px, s.label);
         }
         m.sleep();
+        after(i, &m);
     }
     m
 }
@@ -744,6 +750,17 @@ fn coco_main(args: &[String]) {
     let bgs: Vec<&Sample> = test.iter().filter(|s| s.label == BG).collect();
     let score = |pred: &(dyn Fn(&[f32]) -> usize + Sync), xs: &[&Sample]| 100.0 * par_map(xs, |s| (pred(&s.px) == s.label) as usize).iter().sum::<usize>() as f32 / xs.len() as f32;
 
+    if args.iter().any(|a| a == "inc") {
+        // class-incremental run for scripts/cil_baselines.py: one memory learns 4 tasks of 20 classes in order
+        // (background in task 1) and is exported after each task
+        let tasks: Vec<Vec<usize>> = (0..4).map(|i| (i * 20..(i + 1) * 20).chain((i == 0).then_some(BG)).collect()).collect();
+        coco_learn_each(cfg, &train, &tasks, 1, |i, m| {
+            let path = format!("{COCO}memory_inc{}.bin", i + 1);
+            m.export(&path).expect("export");
+            println!("task {}: {} keyframes -> {path} | {:.0}s", i + 1, m.keyframes(), t.elapsed().as_secs_f32());
+        });
+        return;
+    }
     if tune {
         // in-sample vs held-out bits of each object's best keyframe: the overfitting gap
         let tro: Vec<&Sample> = train.iter().filter(|s| s.label != BG).step_by(20).collect();
