@@ -14,6 +14,8 @@
 //! - `one`: control where sleep keeps one patch per class (multi vs one).
 //! - `fonts`: rendered fonts instead of EMNIST. Speedups: `fast` (cached-dot bits), `par` (exam on all cores),
 //!   `short=M` (FlyHash shortlist of M keyframes before full scoring).
+//! - `coco`: DINOv2 box crops from scripts/coco_feats.py: closed set, 4-task forgetting, unknown AUROC, and
+//!   memory export for scripts/coco_detect.py.
 //! - `fly`: the same memory on the 8,192-unit fly code instead of pixels (anchor = firing probabilities).
 
 use crate::data::{self, PIXELS, Sample};
@@ -180,13 +182,15 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, rng: &mut Rng) -> Kf 
     k
 }
 
-/// Total description length of a keyframe's points: data bits + q bits per stored float (anchor + directions).
-fn total_bits(k: &Kf, q: f32) -> f32 {
-    k.points().iter().map(|p| k.bits(p)).sum::<f32>() + q * (k.mu.len() * (1 + k.u.len())) as f32
+/// Total description length of a keyframe's points: data bits + bits to say which of the label's keyframes
+/// (-log2 of its share of the `n_label` points, as scoring charges) + q bits per stored float (anchor + directions).
+fn total_bits(k: &Kf, q: f32, n_label: usize) -> f32 {
+    let n = k.n() as f32;
+    k.points().iter().map(|p| k.bits(p)).sum::<f32>() - n * (n / n_label.max(1) as f32).log2() + q * (k.mu.len() * (1 + k.u.len())) as f32
 }
 
 /// 2-means split of a patch's points; Some(halves) if both can hold a patch and total bits drop.
-fn split_patch(k: &Kf, cfg: Cfg, rng: &mut Rng) -> Option<(Kf, Kf)> {
+fn split_patch(k: &Kf, cfg: Cfg, n_label: usize, rng: &mut Rng) -> Option<(Kf, Kf)> {
     let pts = k.points();
     if pts.len() < 2 * YOUNG {
         return None;
@@ -213,7 +217,7 @@ fn split_patch(k: &Kf, cfg: Cfg, rng: &mut Rng) -> Option<(Kf, Kf)> {
     }
     let x = fit(k.label, pa.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, rng);
     let y = fit(k.label, pb.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, rng);
-    (total_bits(&x, cfg.q) + total_bits(&y, cfg.q) < total_bits(k, cfg.q)).then_some((x, y))
+    (total_bits(&x, cfg.q, n_label) + total_bits(&y, cfg.q, n_label) < total_bits(k, cfg.q, n_label)).then_some((x, y))
 }
 
 /// One label's sleep: refit, greedy nearest-anchor merges while total bits drop, then compress P-frames.
@@ -221,6 +225,7 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
     let mut rng = Rng::new(seed);
     let label = kfs[0].label;
     let merged0 = kfs.len() - 1;
+    let n_label: usize = kfs.iter().map(|k| k.n()).sum();
     let mut kfs: Vec<Kf> = if cfg.one {
         vec![fit(label, kfs.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, &mut rng)]
     } else {
@@ -245,7 +250,7 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
         let mut todo = kfs;
         kfs = vec![];
         while let Some(k) = todo.pop() {
-            match split_patch(&k, cfg, &mut rng) {
+            match split_patch(&k, cfg, n_label, &mut rng) {
                 Some((x, y)) => {
                     todo.push(x);
                     todo.push(y);
@@ -276,7 +281,7 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
             let mut pts = kfs[a].points();
             pts.extend(kfs[b].points());
             let m = fit(kfs[a].label, pts, cfg.r, cfg.z, &mut rng);
-            if total_bits(&m, cfg.q) < total_bits(&kfs[a], cfg.q) + total_bits(&kfs[b], cfg.q) {
+            if total_bits(&m, cfg.q, n_label) < total_bits(&kfs[a], cfg.q, n_label) + total_bits(&kfs[b], cfg.q, n_label) {
                 done[a] = true;
                 done[b] = true;
                 out.push(m);
@@ -302,6 +307,11 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
     (kfs, merged)
 }
 
+struct Inp {
+    h: Option<Vec<u32>>,
+    xx: f32,
+}
+
 pub struct Mem {
     cfg: Cfg,
     kfs: Vec<Kf>,
@@ -318,25 +328,26 @@ impl Mem {
     pub fn new(cfg: Cfg, seed: u64) -> Self {
         Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ 0x3A_F01D), sparse: false, fly: Model::new(Config::default(), PIXELS, seed) }
     }
-    fn on(&self, x: &[f32]) -> Option<Vec<u32>> {
-        self.sparse.then(|| (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect())
+    /// Per-input values shared by every keyframe's score: ON units (sparse inputs) and |x|^2.
+    fn on(&self, x: &[f32]) -> Inp {
+        Inp { h: self.sparse.then(|| (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect()), xx: dot8(x, x) }
     }
-    fn kbits(k: &Kf, x: &[f32], h: &Option<Vec<u32>>) -> f32 {
-        h.as_ref().map_or_else(|| k.bits(x), |h| k.bits_idx(h))
+    fn kbits(&self, k: &Kf, x: &[f32], inp: &Inp) -> f32 {
+        match &inp.h {
+            Some(h) => k.bits_idx(h),
+            None if self.cfg.fast => k.bits_fast(x, inp.xx),
+            None => k.bits(x),
+        }
     }
-    fn cost_h(&self, j: usize, x: &[f32], h: &Option<Vec<u32>>) -> f32 {
+    fn cost_h(&self, j: usize, x: &[f32], inp: &Inp) -> f32 {
         let k = &self.kfs[j];
-        let b = if self.cfg.fast && h.is_none() { k.bits_fast(x, dot8(x, x)) } else { Self::kbits(k, x, h) };
-        b - (k.n() as f32 / self.per_label[k.label] as f32).log2()
+        self.kbits(k, x, inp) - (k.n() as f32 / self.per_label[k.label] as f32).log2()
     }
     /// Fly-hash every anchor (call once memory is fixed, before a shortlisted exam).
     pub fn hash_all(&mut self) {
         for k in self.kfs.iter_mut() {
             k.hash = self.fly.expand(&k.mu);
         }
-    }
-    fn cost(&self, j: usize, x: &[f32]) -> f32 {
-        self.cost_h(j, x, &self.on(x))
     }
     fn best(&self, x: &[f32]) -> Option<(usize, f32)> {
         let h = self.on(x);
@@ -351,27 +362,56 @@ impl Mem {
             }
             let mut ov: Vec<(u32, usize)> = self.kfs.iter().enumerate().map(|(j, k)| (k.hash.iter().filter(|&&i| on[i as usize / 64] >> (i % 64) & 1 == 1).count() as u32, j)).collect();
             ov.select_nth_unstable_by(self.cfg.short, |a, b| b.0.cmp(&a.0));
-            let h = None;
+            let h = Inp { h: None, xx: dot8(x, x) };
             return ov[..self.cfg.short].iter().map(|&(_, j)| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(usize::MAX, |(j, _)| self.kfs[j].label);
         }
         self.best(x).map_or(usize::MAX, |(j, _)| self.kfs[j].label)
     }
+    /// Cheapest keyframe among labels where `keep(label)`: (label, bits). For open-set scores.
+    pub fn best_where(&self, x: &[f32], keep: impl Fn(usize) -> bool) -> (usize, f32) {
+        let h = self.on(x);
+        (0..self.kfs.len()).filter(|&j| keep(self.kfs[j].label)).map(|j| (self.kfs[j].label, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((usize::MAX, f32::INFINITY))
+    }
+    /// Write the memory for Python inference: "KFM1", K, D, then per keyframe: label, r, s2, logdet,
+    /// prior bits (-log2 share of its label), mu[D], lam[r], u[r][D]; all little-endian u32 / f32.
+    pub fn export(&self, path: &str) -> std::io::Result<()> {
+        let mut b: Vec<u8> = b"KFM1".to_vec();
+        let d = self.kfs.first().map_or(0, |k| k.mu.len());
+        b.extend((self.kfs.len() as u32).to_le_bytes());
+        b.extend((d as u32).to_le_bytes());
+        for k in &self.kfs {
+            b.extend((k.label as u32).to_le_bytes());
+            b.extend((k.u.len() as u32).to_le_bytes());
+            let prior = -(k.n() as f32 / self.per_label[k.label] as f32).log2();
+            for v in [k.s2, k.logdet, prior].iter().chain(&k.mu).chain(&k.lam).chain(k.u.iter().flatten()) {
+                b.extend(v.to_le_bytes());
+            }
+        }
+        std::fs::write(path, b)
+    }
     /// Prediction among keyframes whose label is below `n` (e.g. letters only, after digits were learned).
     pub fn predict_below(&self, x: &[f32], n: usize) -> usize {
         let h = self.on(x);
-        (0..self.kfs.len()).filter(|&j| self.kfs[j].label < n).min_by(|&a, &b| self.cost_h(a, x, &h).total_cmp(&self.cost_h(b, x, &h))).map_or(usize::MAX, |j| self.kfs[j].label)
+        (0..self.kfs.len()).filter(|&j| self.kfs[j].label < n).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(usize::MAX, |(j, _)| self.kfs[j].label)
     }
     pub fn learn(&mut self, x: &[f32], label: usize) {
+        if label >= self.per_label.len() {
+            self.per_label.resize(label + 1, 0);
+        }
         self.per_label[label] += 1;
         // The label is known while learning: join the cheapest keyframe of this label if x is within its gate.
         let h = self.on(x);
         let own = (0..self.kfs.len()).filter(|&j| self.kfs[j].label == label).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((j, _)) = own {
             let k = &self.kfs[j];
-            if Self::kbits(k, x, &h) <= k.gate {
-                let dv = x.iter().zip(&k.mu).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / x.len() as f32;
-                let (m, c) = self.s2_young;
-                self.s2_young = (m + (dv - m) / (c + 1) as f32, c + 1);
+            if self.kbits(k, x, &h) <= k.gate {
+                // isotropic variance for new keyframes, from fitted ones only: a young keyframe's anchor is its first
+                // sample, so its spread around it is about twice the true variance
+                if k.n() >= YOUNG {
+                    let dv = x.iter().zip(&k.mu).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / x.len() as f32;
+                    let (m, c) = self.s2_young;
+                    self.s2_young = (m + (dv - m) / (c + 1) as f32, c + 1);
+                }
                 self.kfs[j].raw.push(x.to_vec());
                 self.pframes += 1;
                 if self.kfs[j].n() >= self.kfs[j].next_fit {
@@ -419,7 +459,8 @@ impl Mem {
         let e: Vec<f32> = xs
             .iter()
             .map(|s| {
-                let j = (0..self.kfs.len()).filter(|&j| self.kfs[j].label == s.label).min_by(|&a, &b| self.cost(a, &s.px).total_cmp(&self.cost(b, &s.px))).unwrap();
+                let inp = self.on(&s.px);
+                let j = (0..self.kfs.len()).filter(|&j| self.kfs[j].label == s.label).map(|j| (j, self.cost_h(j, &s.px, &inp))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
                 let k = &self.kfs[j];
                 let c: Vec<f32> = k.u.iter().map(|u| u.iter().zip(s.px.iter().zip(&k.mu)).map(|(u, (a, b))| u * (a - b)).sum()).collect();
                 let rec = rebuild(&k.mu, &k.u, &c);
@@ -543,7 +584,7 @@ fn baselines(grades: &[Vec<&Sample>], test: &[&Sample], seed: u64) -> Vec<(&'sta
     // 1-NN on every stored example, in parallel over test chunks
     let nn_pred: Vec<usize> = std::thread::scope(|sc| {
         let hs: Vec<_> = test
-            .chunks(test.len().div_ceil(24))
+            .chunks(test.len().div_ceil(24).max(1))
             .map(|ch| {
                 let all = &all;
                 sc.spawn(move || {
@@ -588,7 +629,165 @@ fn d2(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
 }
 
+const COCO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/datasets/coco/feats/");
+const BG: usize = 80;
+
+/// Rows of a feature file written by scripts/coco_feats.py, L2-normalized and scaled by sqrt(D)
+/// (unit-variance-ish dims, so the s2 floor of 1e-4 stays far below real residuals).
+fn coco_read(name: &str) -> Vec<Sample> {
+    let raw = std::fs::read(format!("{COCO}{name}.f32")).unwrap_or_else(|e| panic!("{name}.f32: {e} (run scripts/coco_feats.py)"));
+    let tsv = std::fs::read_to_string(format!("{COCO}{name}.tsv")).unwrap();
+    let rows: Vec<&str> = tsv.lines().collect();
+    let d = raw.len() / 4 / rows.len();
+    assert_eq!(raw.len(), rows.len() * d * 4, "{name}: .f32 size does not match .tsv rows");
+    rows.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mut px: Vec<f32> = raw[i * d * 4..(i + 1) * d * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let n = dot(&px, &px).sqrt().max(1e-6) / (d as f32).sqrt();
+            px.iter_mut().for_each(|v| *v /= n);
+            let f: Vec<&str> = r.split('\t').collect();
+            let label: i64 = f[5].parse().unwrap();
+            assert!(label >= 0, "{name}: unlabelled rows (proposals) are not training data");
+            Sample { px, label: label as usize, group: f[0].to_string() }
+        })
+        .collect()
+}
+
+/// Area under the ROC curve: P(score of a random positive > score of a random negative).
+fn auroc(pos: &[f32], neg: &[f32]) -> f32 {
+    let mut all: Vec<(f32, bool)> = pos.iter().map(|&v| (v, true)).chain(neg.iter().map(|&v| (v, false))).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut rank_sum, mut i) = (0f64, 0);
+    while i < all.len() {
+        let mut j = i;
+        while j < all.len() && all[j].0 == all[i].0 {
+            j += 1;
+        }
+        let r = (i + j + 1) as f64 / 2.0; // average 1-based rank of ties
+        rank_sum += all[i..j].iter().filter(|x| x.1).count() as f64 * r;
+        i = j;
+    }
+    let (p, n) = (pos.len() as f64, neg.len() as f64);
+    ((rank_sum - p * (p + 1.0) / 2.0) / (p * n)) as f32
+}
+
+fn par_map<T: Sync, R: Send>(xs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = xs.chunks(xs.len().div_ceil(24).max(1)).map(|ch| { let f = &f; sc.spawn(move || ch.iter().map(f).collect::<Vec<R>>()) }).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    })
+}
+
+/// Learn `train` (classes in the order given by `tasks`, sleep after each task).
+fn coco_learn(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64) -> Mem {
+    let mut m = Mem::new(cfg, seed);
+    let mut rng = Rng::new(seed ^ 0xC0C0);
+    for t in tasks {
+        let mut g: Vec<&Sample> = train.iter().filter(|s| t.contains(&s.label)).collect();
+        for i in (1..g.len()).rev() {
+            g.swap(i, rng.below(i + 1));
+        }
+        for s in g {
+            m.learn(&s.px, s.label);
+        }
+        m.sleep();
+    }
+    m
+}
+
+/// COCO val2017 box crops (DINOv2-base): closed-set accuracy, forgetting over 4 tasks, unknown detection,
+/// then export the memory for scripts/coco_detect.py.
+fn coco_main(args: &[String]) {
+    let t = Instant::now();
+    let kv = |k: &str, d: f32| args.iter().find_map(|a| a.strip_prefix(&format!("{k}="))).map_or(d, |v| v.parse().expect("bad number"));
+    let mut cfg = Cfg { r: kv("r", 16.0) as usize, z: kv("z", 3.0), q: kv("q", 0.25), one: false, fast: true, par: true, short: 0 };
+    let (mut train, mut test) = (coco_read("train_gt"), coco_read("test_gt"));
+    train.extend(coco_read("train_bg"));
+    if !args.iter().any(|a| a == "nohard") {
+        // proposal-based crops: IoU >= 0.7 positives, hard negatives that overlap no object
+        train.extend(coco_read("train_pos"));
+        train.extend(coco_read("train_hneg"));
+    }
+    // train images with id % 10 == 1 are the calibration / validation split: never learned (coco_feats.py)
+    let cal = |s: &Sample| s.group.parse::<u64>().unwrap() % 10 == 1;
+    let (held, train): (Vec<Sample>, Vec<Sample>) = train.into_iter().partition(|s| cal(s));
+    if args.iter().any(|a| a == "val") {
+        test = held; // tune on the calibration split, never on test
+    }
+    test.extend(coco_read("test_bg"));
+    let d = train[0].px.len();
+    println!("COCO val2017 boxes, DINOv2 {d}-d | train {} | test {} | {cfg:?} | loaded {:.1}s", train.len(), test.len(), t.elapsed().as_secs_f32());
+    let objs: Vec<&Sample> = test.iter().filter(|s| s.label != BG).collect();
+    let bgs: Vec<&Sample> = test.iter().filter(|s| s.label == BG).collect();
+    let score = |pred: &(dyn Fn(&[f32]) -> usize + Sync), xs: &[&Sample]| 100.0 * par_map(xs, |s| (pred(&s.px) == s.label) as usize).iter().sum::<usize>() as f32 / xs.len() as f32;
+
+    // 1. closed set: all 80 classes + background at once
+    let all: Vec<usize> = (0..=BG).collect();
+    println!("\n1. closed set: objects 81-way incl. background % | objects among the 80 object classes % | background % | keyframes | MB | s");
+    for one in [false, true] {
+        cfg.one = one;
+        let t0 = Instant::now();
+        let m = coco_learn(cfg, &train, std::slice::from_ref(&all), 1);
+        let p = |x: &[f32]| m.predict(x);
+        let po = |x: &[f32]| m.best_where(x, |l| l != BG).0;
+        println!("  {:<28} {:5.1} | {:5.1} | {:5.1} | {:>5} | {:6.1} | {:.1}", if one { "one patch per class" } else { "manifold keyframes (multi)" }, score(&p, &objs), score(&po, &objs), score(&p, &bgs), m.keyframes(), m.floats() as f32 * 2.0 / 1e6, t0.elapsed().as_secs_f32());
+    }
+    cfg.one = false;
+    let tr: Vec<&Sample> = train.iter().collect();
+    let nn = |x: &[f32]| tr.iter().min_by(|a, b| d2(&a.px, x).total_cmp(&d2(&b.px, x))).unwrap().label;
+    let tro: Vec<&Sample> = train.iter().filter(|s| s.label != BG).collect();
+    let nno = |x: &[f32]| tro.iter().min_by(|a, b| d2(&a.px, x).total_cmp(&d2(&b.px, x))).unwrap().label;
+    println!("  {:<28} {:5.1} | {:5.1} | {:5.1} | {:>5} | {:6.1}", "1-NN (all train boxes)", score(&nn, &objs), score(&nno, &objs), score(&nn, &bgs), tr.len(), (tr.len() * d) as f32 * 2.0 / 1e6);
+    let mut means = vec![vec![0f32; d]; BG + 1];
+    let mut cnt = vec![0f32; BG + 1];
+    for s in &train {
+        means[s.label].iter_mut().zip(&s.px).for_each(|(m, v)| *m += v);
+        cnt[s.label] += 1.0;
+    }
+    means.iter_mut().zip(&cnt).for_each(|(m, c)| m.iter_mut().for_each(|v| *v /= c.max(1.0)));
+    let ncm = |x: &[f32]| (0..=BG).filter(|&c| cnt[c] > 0.0).min_by(|&a, &b| d2(&means[a], x).total_cmp(&d2(&means[b], x))).unwrap();
+    let ncmo = |x: &[f32]| (0..BG).filter(|&c| cnt[c] > 0.0).min_by(|&a, &b| d2(&means[a], x).total_cmp(&d2(&means[b], x))).unwrap();
+    println!("  {:<28} {:5.1} | {:5.1} | {:5.1} | {:>5} | {:6.1}", "NCM (one mean per class)", score(&ncm, &objs), score(&ncmo, &objs), score(&ncm, &bgs), BG + 1, ((BG + 1) * d) as f32 * 2.0 / 1e6);
+
+    // 2. four tasks of 20 classes (background in task 1); task-1 classes scored among task-1 keyframes only
+    let tasks: Vec<Vec<usize>> = (0..4).map(|i| (i * 20..(i + 1) * 20).chain((i == 0).then_some(BG)).collect()).collect();
+    let t1: Vec<&Sample> = objs.iter().copied().filter(|s| s.label < 20).collect();
+    print!("\n2. class-incremental, 4 tasks x 20: task-1 objects among task-1 keyframes after each task:");
+    let mut seen: Vec<Vec<usize>> = vec![];
+    for (i, tk) in tasks.iter().enumerate() {
+        seen.push(tk.clone());
+        let m = coco_learn(cfg, &train, &seen, 1);
+        let p = |x: &[f32]| m.best_where(x, |l| l < 20 || l == BG).0;
+        let seen_objs: Vec<&Sample> = objs.iter().copied().filter(|s| s.label < (i + 1) * 20).collect();
+        let pa = |x: &[f32]| m.predict(x);
+        print!(" T{} {:.1} (all seen {:.1})", i + 1, score(&p, &t1), score(&pa, &seen_objs));
+    }
+    println!();
+
+    // 3. open set: know task 1 (20 classes + background); the other 60 classes are unknowns
+    let m = coco_learn(cfg, &train, &tasks[..1], 1);
+    let known: Vec<&Sample> = objs.iter().copied().filter(|s| s.label < 20).collect();
+    let unknown: Vec<&Sample> = objs.iter().copied().filter(|s| s.label >= 20).collect();
+    // scores over the known object keyframes only: background patches would make unknown objects look cheap
+    let mb = |xs: &[&Sample]| par_map(xs, |s| m.best_where(&s.px, |l| l != BG).1);
+    let tr1: Vec<&Sample> = train.iter().filter(|s| s.label < 20).collect();
+    let nd = |xs: &[&Sample]| par_map(xs, |s| tr1.iter().map(|a| d2(&a.px, &s.px)).fold(f32::INFINITY, f32::min));
+    println!("\n3. unknown objects (60 unseen classes) vs known (20): AUROC, higher = better");
+    println!("  manifold keyframes, min bits   {:.3}", auroc(&mb(&unknown), &mb(&known)));
+    println!("  1-NN distance                  {:.3}", auroc(&nd(&unknown), &nd(&known)));
+
+    // 4. export the full memory for detection
+    let m = coco_learn(cfg, &train, std::slice::from_ref(&all), 1);
+    let path = format!("{COCO}memory.bin");
+    m.export(&path).expect("export");
+    println!("\n4. exported {} keyframes to {path} | total {:.0}s", m.keyframes(), t.elapsed().as_secs_f32());
+}
+
 pub fn main(args: &[String]) {
+    if args.first().is_some_and(|a| a == "coco") {
+        return coco_main(&args[1..]);
+    }
     let kv = |k: &str, d: f32| args.iter().find_map(|a| a.strip_prefix(&format!("{k}="))).map_or(d, |v| v.parse().expect("bad number"));
     if args.first().is_some_and(|a| a == "val") {
         let data = load(1, args.iter().any(|a| a == "fonts"));

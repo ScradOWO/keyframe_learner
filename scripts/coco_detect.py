@@ -1,0 +1,407 @@
+"""Detection with the keyframe memory (exported by `cargo run --release -- manifold coco`).
+
+  .venv/bin/python scripts/coco_detect.py eval [refine] [props=test_prop1000]   COCO mAP on the test images
+  .venv/bin/python scripts/coco_detect.py infer IMG [OUT]   boxes on one image, drawn to OUT (default IMG.det.jpg)
+
+A proposal's label is its cheapest object keyframe; its score is the bits it saves over the cheapest background
+keyframe (log-likelihood ratio object vs background). Too costly under every object keyframe -> "unknown".
+"""
+import json, os, sys
+import numpy as np, torch
+from PIL import Image, ImageDraw
+
+sys.path.insert(0, os.path.dirname(__file__))
+import coco_feats as cf
+
+FEATS = cf.OUT
+BG = 80
+DEV = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def load_memory(path=os.path.join(FEATS, "memory.bin")):
+    b = open(path, "rb").read()
+    assert b[:4] == b"KFM1", "not a keyframe memory file"
+    K, D = np.frombuffer(b, "<u4", 2, 4)
+    off, kfs = 12, []
+    for _ in range(K):
+        label, r = np.frombuffer(b, "<u4", 2, off); off += 8
+        s2, logdet, prior = np.frombuffer(b, "<f4", 3, off); off += 12
+        mu = np.frombuffer(b, "<f4", D, off); off += 4 * D
+        lam = np.frombuffer(b, "<f4", r, off); off += 4 * r
+        u = np.frombuffer(b, "<f4", r * D, off).reshape(r, D); off += 4 * r * D
+        kfs.append((int(label), s2, logdet, prior, mu, lam, u))
+    R = max(k[5].shape[0] for k in kfs)
+    U = np.zeros((K, R, D), np.float32); L = np.ones((K, R), np.float32)
+    for i, k in enumerate(kfs):
+        U[i, : len(k[5])] = k[6]; L[i, : len(k[5])] = k[5]
+    t = lambda a: torch.tensor(np.asarray(a, np.float32), device=DEV)
+    m = dict(label=np.array([k[0] for k in kfs]), s2=t([k[1] for k in kfs]), logdet=t([k[2] for k in kfs]), prior=t([k[3] for k in kfs]),
+             mu=t(np.stack([k[4] for k in kfs])), U=t(U), lam=t(L))
+    m["mu2"] = (m["mu"] ** 2).sum(1)
+    m["umu"] = torch.einsum("krd,kd->kr", m["U"], m["mu"])
+    m["obj"] = torch.tensor(m["label"] != BG, device=DEV)
+    return m
+
+
+def normalize(x):
+    x = torch.as_tensor(x, device=DEV, dtype=torch.float32)
+    return x / (x.norm(dim=1, keepdim=True).clamp_min(1e-6) / x.shape[1] ** 0.5)  # same as coco_read in Rust
+
+
+@torch.no_grad()
+def bits(m, X, chunk=2048):
+    """Code length of every row of X under every keyframe, in bits (N x K). Same formula as Kf::bits."""
+    out = []
+    for i in range(0, len(X), chunk):
+        x = X[i : i + chunk]
+        res = (x ** 2).sum(1, keepdim=True) - 2 * x @ m["mu"].T + m["mu2"]
+        c = torch.einsum("nd,krd->nkr", x, m["U"]) - m["umu"]
+        res = (res - (c ** 2).sum(2)).clamp_min(0)
+        nll = 0.5 * ((c ** 2 / m["lam"]).sum(2) + res / m["s2"] + m["logdet"]) / np.log(2)
+        out.append(nll + m["prior"])
+    return torch.cat(out)
+
+
+INF = torch.tensor(float("inf"), device=DEV)
+NC = BG  # object classes 0..79
+
+
+def decide(m, B):
+    """(label, score, obj_bits) per row: cheapest object keyframe, and bits saved vs the cheapest background one."""
+    bo, jo = torch.where(m["obj"], B, INF).min(1)
+    bb = torch.where(~m["obj"], B, INF).min(1).values
+    return m["label"][jo.cpu().numpy()], (bb - bo).cpu().numpy(), bo.cpu().numpy()
+
+
+def class_bits(m, X, chunk=2048):
+    """(N x 80 bits under each object class's cheapest keyframe, N bits under the cheapest background keyframe),
+    reduced chunk by chunk so N x K never sits in memory at once."""
+    lab = torch.as_tensor(np.asarray(m["label"]), device=DEV)
+    L, Bg = [], []
+    for i in range(0, len(X), chunk):
+        B = bits(m, X[i : i + chunk])
+        per = torch.full((len(B), NC), float("inf"), device=DEV)
+        per.scatter_reduce_(1, lab[m["obj"]].expand(len(B), -1), B[:, m["obj"]], "amin")
+        L.append(per.cpu()); Bg.append(B[:, ~m["obj"]].min(1).values.cpu())
+    return torch.cat(L).numpy(), torch.cat(Bg).numpy()
+
+
+def label_bits(m, B, labels):
+    """Bits of each row under the cheapest keyframe of its given label."""
+    lab = torch.as_tensor(np.asarray(m["label"]), device=DEV)
+    return torch.where(lab[None, :] == torch.as_tensor(np.asarray(labels), device=DEV)[:, None], B, INF).min(1).values
+
+
+def bg_bits(m, B):
+    return torch.where(~m["obj"], B, INF).min(1).values
+
+
+@torch.no_grad()
+def embed_crops(model, img, boxes, batch=128):
+    return torch.cat([model(pixel_values=torch.from_numpy(np.stack([cf.crop(img, b) for b in boxes[i : i + batch]])).to(DEV, torch.float16)).pooler_output.float()
+                      for i in range(0, len(boxes), batch)])
+
+
+def refine(m, model, img, boxes, labels, steps=(0.10, 0.05)):
+    """Greedy box refinement by bits: move each edge in or out by `step` of the box size, keep the move that most
+    increases the bits the box saves for its label over background; one pass per step size."""
+    boxes = np.array(boxes, dtype=float).reshape(-1, 4)
+    labels = np.asarray(labels)
+    W, H = img.size
+    gain = lambda bx, lb: (lambda B: (bg_bits(m, B) - label_bits(m, B, lb)).cpu().numpy())(bits(m, normalize(embed_crops(model, img, [tuple(b) for b in bx]))))
+    cur = gain(boxes, labels)
+    for st in steps:
+        cand, owner = [], []
+        for i, (x, y, w, h) in enumerate(boxes):
+            x0, y0, x1, y1 = x, y, x + w, y + h
+            for e in range(4):
+                for sg in (-1, 1):
+                    b = [x0, y0, x1, y1]
+                    b[e] += sg * st * (w if e % 2 == 0 else h)
+                    b = [min(max(b[0], 0), W), min(max(b[1], 0), H), min(max(b[2], 0), W), min(max(b[3], 0), H)]
+                    if b[2] - b[0] > 8 and b[3] - b[1] > 8:
+                        cand.append((b[0], b[1], b[2] - b[0], b[3] - b[1])); owner.append(i)
+        if not cand:
+            break
+        g = gain(np.array(cand), labels[owner])
+        owner = np.array(owner)
+        for i in range(len(boxes)):
+            j = np.flatnonzero(owner == i)
+            if len(j) and g[j].max() > cur[i]:
+                k = j[g[j].argmax()]
+                boxes[i], cur[i] = cand[k], g[k]
+    return boxes, cur
+
+
+def nms(boxes, scores, labels, iou_t=0.5, top=100):
+    import torchvision
+    keep = []
+    for c in np.unique(labels):
+        i = np.flatnonzero(labels == c)
+        b = torch.tensor(boxes[i], dtype=torch.float32); b[:, 2:] += b[:, :2]
+        k = torchvision.ops.nms(b, torch.tensor(scores[i], dtype=torch.float32), iou_t).numpy()
+        keep.extend(i[k])
+    keep = np.array(keep, int)
+    return keep[np.argsort(-scores[keep])][:top]
+
+
+def read(name):
+    X = np.fromfile(os.path.join(FEATS, name + ".f32"), "<f4")
+    rows = np.loadtxt(os.path.join(FEATS, name + ".tsv"), delimiter="\t", ndmin=2)
+    assert X.size == len(rows) * 768, f"{name}: .f32 and .tsv disagree"
+    return X.reshape(len(rows), -1), rows
+
+
+def is_cal(rows):
+    """Calibration split: train images with id % 10 == 1, never learned by the memory (see coco_feats.py)."""
+    return rows[:, 0].astype(int) % 10 == 1
+
+
+def unknown_threshold(m):
+    """(t_obj, t_bg): 95th percentiles, on calibration images the memory never saw, of the cheapest object bits of
+    proposal-style object crops and of the cheapest background bits of proposal-style background crops. A box is
+    unknown only if it exceeds both: unlike every known object and unlike background."""
+    X, r = read("train_pos")
+    L, _ = class_bits(m, normalize(X[is_cal(r)]))
+    Xb, rb = read("train_hneg")
+    _, bb = class_bits(m, normalize(Xb[is_cal(rb)]))
+    return float(np.percentile(L.min(1), 95)), float(np.percentile(bb, 95))
+
+
+def assign(m, X, labels, chunk=2048):
+    """Cheapest keyframe of each row's label, and the row's coefficients along that keyframe's directions."""
+    lab = torch.as_tensor(np.asarray(m["label"]), device=DEV)
+    labels = torch.as_tensor(np.asarray(labels), device=DEV)
+    J, C = [], []
+    for i in range(0, len(X), chunk):
+        x, l = X[i : i + chunk], labels[i : i + chunk]
+        j = torch.where(lab[None, :] == l[:, None], bits(m, x), INF).argmin(1)
+        C.append(torch.einsum("nrd,nd->nr", m["U"][j], x) - m["umu"][j]); J.append(j)
+    return torch.cat(J), torch.cat(C)
+
+
+def box_delta(p, g):
+    """R-CNN box parameterization of target g relative to proposal p (both xywh): (dx, dy, log dw, log dh)."""
+    p, g = np.asarray(p, float), np.asarray(g, float)
+    return np.stack([(g[:, 0] + g[:, 2] / 2 - p[:, 0] - p[:, 2] / 2) / p[:, 2], (g[:, 1] + g[:, 3] / 2 - p[:, 1] - p[:, 3] / 2) / p[:, 3],
+                     np.log(g[:, 2] / p[:, 2]), np.log(g[:, 3] / p[:, 3])], 1)
+
+
+def apply_delta(p, t):
+    p, t = np.asarray(p, float), np.clip(np.asarray(t, float), -2, 2)
+    cx, cy = p[:, 0] + p[:, 2] / 2 + t[:, 0] * p[:, 2], p[:, 1] + p[:, 3] / 2 + t[:, 1] * p[:, 3]
+    w, h = p[:, 2] * np.exp(t[:, 2]), p[:, 3] * np.exp(t[:, 3])
+    return np.stack([cx - w / 2, cy - h / 2, w, h], 1)
+
+
+def pos_targets(rows, gt):
+    """Box delta from each proposal-style positive (train_pos row) to the object it was matched to (best IoU, same class)."""
+    meta = json.load(open(os.path.join(FEATS, "meta.json")))
+    T = []
+    for r in rows:
+        anns = [a for a in gt.loadAnns(gt.getAnnIds(imgIds=int(r[0]))) if meta["cats"].index(a["category_id"]) == int(r[5])]
+        g = max(anns, key=lambda a: cf.iou(r[1:5], a["bbox"]))["bbox"]
+        T.append(box_delta([r[1:5]], [g])[0])
+    return np.array(T)
+
+
+def fit_box_regressors(m, gt, lam):
+    """Keyframe box regression: each keyframe maps its coefficients c to a box delta, t = a + W c, by ridge least squares
+    on the training positives it wins (closed form, no gradients). Fit on non-calibration images only."""
+    X, r = read("train_pos")
+    keep = ~is_cal(r)
+    X, r = normalize(X[keep]), r[keep]
+    T = torch.as_tensor(pos_targets(r, gt), device=DEV, dtype=torch.float32)
+    J, C = assign(m, X, r[:, 5].astype(int))
+    K, R = m["U"].shape[:2]
+    A = torch.zeros(K, 4, device=DEV); Wt = torch.zeros(K, R, 4, device=DEV)
+    for k in torch.unique(J).tolist():
+        i = J == k
+        c, t = C[i], T[i]
+        A[k] = t.mean(0)
+        if len(c) >= 5:
+            cc = c - c.mean(0)
+            Wt[k] = torch.linalg.solve(cc.T @ cc + lam * len(c) * torch.eye(R, device=DEV), cc.T @ (t - A[k]))
+            A[k] = A[k] - c.mean(0) @ Wt[k]
+    return A, Wt
+
+
+def predict_boxes(m, reg, X, labels, boxes):
+    A, Wt = reg
+    J, C = assign(m, X, labels)
+    t = A[J] + torch.einsum("nr,nrf->nf", C, Wt[J])
+    return apply_delta(boxes, t.cpu().numpy())
+
+
+def pick_lambda(m, gt):
+    """Ridge strength chosen on calibration images: mean IoU of regressed boxes with their objects."""
+    X, r = read("train_pos")
+    c = is_cal(r)
+    Xc, rc = normalize(X[c]), r[c]
+    Tc = pos_targets(rc, gt)
+    goal = apply_delta(rc[:, 1:5], Tc)
+    miou = lambda b: np.mean([cf.iou(a, g) for a, g in zip(b, goal)])
+    best = (miou(rc[:, 1:5]), None)
+    print(f"box regression on calibration positives: mean IoU without {best[0]:.3f}", end="")
+    for lam in (0.01, 0.1, 1.0, 10.0):
+        reg = fit_box_regressors(m, gt, lam)
+        v = miou(predict_boxes(m, reg, Xc, rc[:, 5].astype(int), rc[:, 1:5]))
+        print(f" | lam {lam}: {v:.3f}", end="")
+        if v > best[0]:
+            best = (v, lam)
+    print(flush=True)
+    return best[1]
+
+
+def candidates(L, bb, k):
+    """Top-k labels per row (Fast R-CNN style: every class can be a detection), score = bits(bg) - bits(label)."""
+    top = np.argsort(L, 1)[:, :k]
+    row = np.repeat(np.arange(len(L)), k)
+    lab = top.ravel()
+    return row, lab, bb[row] - L[row, lab]
+
+
+def evaluate(do_refine=False, props="test_prop", refine_top=20, k=3):
+    from pycocotools.coco import COCO
+    from pycocotools.cocoeval import COCOeval
+    meta = json.load(open(os.path.join(FEATS, "meta.json")))
+    m = load_memory()
+    X, rows = read(props)
+    Xn = normalize(X)
+    del X
+    L, bb = class_bits(m, Xn)
+    bo = L.min(1)
+    t_unk, t_bg = unknown_threshold(m)
+    unk = (bo > t_unk) & (bb > t_bg)
+
+    # 1-NN head on the same features and train set (calibration images excluded, like the memory):
+    # per-class distance to the nearest train object of that class, background distance to the nearest bg crop
+    Tg, tg = read("train_gt"); P, p = read("train_pos")
+    Tb, tb = read("train_bg"); N, n = read("train_hneg")
+    Tg, tg = np.concatenate([Tg, P]), np.concatenate([tg, p]); Tb, tb = np.concatenate([Tb, N]), np.concatenate([tb, n])
+    Tg, tg, Tb = normalize(Tg[~is_cal(tg)]), torch.as_tensor(tg[~is_cal(tg), 5].astype(int), device=DEV), normalize(Tb[~is_cal(tb)])
+    D, Db = [], []
+    for i in range(0, len(Xn), 2048):
+        x = Xn[i : i + 2048]
+        d = torch.cdist(x, Tg)
+        per = torch.full((len(x), NC), float("inf"), device=DEV)
+        per.scatter_reduce_(1, tg.expand(len(x), -1), d, "amin")
+        D.append(per.cpu()); Db.append(torch.cdist(x, Tb).min(1).values.cpu())
+    D, Db = torch.cat(D).numpy(), torch.cat(Db).numpy()
+
+    gt = COCO(os.path.join(cf.ROOT, "annotations", "instances_val2017.json"))
+    img_ids = sorted(set(rows[:, 0].astype(int)))
+    by_img = {}
+    for j, r in enumerate(rows):
+        by_img.setdefault(int(r[0]), []).append(j)
+    hit = tot = 0
+    for i in img_ids:
+        bx = rows[by_img[i], 1:5]
+        for a in gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False)):
+            if a["area"] >= cf.MIN_AREA:
+                tot += 1; hit += any(cf.iou(a["bbox"], b) >= 0.5 for b in bx)
+    print(f"test images {len(img_ids)} | proposals {len(rows)} | proposal recall@0.5 (objects >= 32^2): {100 * hit / tot:.1f}%")
+    print(f"unknown (thresholds from calibration images): object bits > {t_unk:.0f} and background bits > {t_bg:.0f} -> {100 * unk.mean():.1f}% of proposals (left out of mAP)")
+
+    model = None
+    if do_refine:
+        from transformers import AutoModel
+        model = AutoModel.from_pretrained(cf.MODEL, dtype=torch.float16).to(DEV).eval()
+    files = {im["id"]: im["file_name"] for im in gt.loadImgs(img_ids)}
+
+    lam = pick_lambda(m, gt)
+    reg = fit_box_regressors(m, gt, lam) if lam is not None else None
+
+    def ap(row, lab, score, keep_row, refined=False, regress=False):
+        ok = keep_row[row]
+        row, lab, score = row[ok], lab[ok], score[ok]
+        order = np.argsort(row, kind="stable")
+        row, lab, score = row[order], lab[order], score[order]
+        img_of = rows[row, 0].astype(int)
+        cut = np.flatnonzero(np.diff(img_of)) + 1
+        dets = []
+        for seg in np.split(np.arange(len(row)), cut):
+            if len(seg) == 0:
+                continue
+            i = img_of[seg[0]]
+            kk = seg[nms(rows[row[seg], 1:5], score[seg], lab[seg])]
+            bx, sc, lb = rows[row[kk], 1:5].copy(), score[kk].copy(), lab[kk]
+            if regress and reg is not None:
+                bx = predict_boxes(m, reg, Xn[torch.as_tensor(row[kk], device=DEV)], lb, bx)
+                keep = nms(bx, sc, lb)
+                bx, sc, lb = bx[keep], sc[keep], lb[keep]
+            if refined:
+                img = Image.open(os.path.join(cf.ROOT, "val2017", files[i])).convert("RGB")
+                t = slice(0, refine_top)
+                bx[t], sc[t] = refine(m, model, img, bx[t], lb[t])
+                keep = nms(bx, sc, lb)  # refined boxes may now overlap
+                bx, sc, lb = bx[keep], sc[keep], lb[keep]
+            dets += [{"image_id": i, "category_id": meta["cats"][l], "bbox": [float(v) for v in b], "score": float(c)} for b, c, l in zip(bx, sc, lb)]
+        E = COCOeval(gt, gt.loadRes(dets), "bbox")
+        E.params.imgIds = img_ids
+        E.params.areaRng = [[32 ** 2, 1e10]] * 4  # objects >= 32^2 only, matching what the memory was taught
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            E.evaluate(); E.accumulate(); E.summarize()
+        return E.stats[0] * 100, E.stats[1] * 100
+
+    every = np.ones(len(rows), bool)
+    kf1, kfk = candidates(L, bb, 1), candidates(L, bb, k)
+    nn1, nnk = candidates(D, Db, 1), candidates(D, Db, k)
+    print("\nhead                                   mAP@[.5:.95]  AP50   (objects >= 32^2)")
+    heads = [("keyframe memory, top-1 label", *kf1, every), (f"keyframe memory, top-{k} labels", *kfk, every),
+             (f"keyframe memory, top-{k}, unknowns out", *kfk, ~unk), ("1-NN, top-1 label", *nn1, every), (f"1-NN, top-{k} labels", *nnk, every)]
+    for name, r, l, s, keep in heads:
+        a, a50 = ap(r, l, s, keep)
+        print(f"{name:<39}{a:8.1f}  {a50:6.1f}", flush=True)
+    if reg is not None:
+        a, a50 = ap(*kfk, every, regress=True)
+        print(f"{f'keyframe memory, top-{k} + box deltas':<39}{a:8.1f}  {a50:6.1f}", flush=True)
+    if do_refine:
+        a, a50 = ap(*kfk, every, True)
+        print(f"{f'keyframe memory, top-{k} + refine top {refine_top}':<39}{a:8.1f}  {a50:6.1f}", flush=True)
+
+
+def infer(path, out=None, top=15):
+    meta = json.load(open(os.path.join(FEATS, "meta.json")))
+    names = {int(k): v for k, v in meta["names"].items()}
+    m = load_memory()
+    t_unk, t_bg = unknown_threshold(m)
+    from transformers import AutoModel
+    model = AutoModel.from_pretrained(cf.MODEL, dtype=torch.float16).to(DEV).eval()
+    img = Image.open(path).convert("RGB")
+    boxes = cf.proposals(path)
+    with torch.no_grad():
+        X = torch.cat([model(pixel_values=torch.from_numpy(np.stack([cf.crop(img, b) for b in boxes[i : i + 128]])).to(DEV, torch.float16)).pooler_output.float() for i in range(0, len(boxes), 128)])
+    lab, score, bo = decide(m, bits(m, normalize(X)))
+    boxes = np.array(boxes)
+    bb = bo + score  # bits under the cheapest background keyframe
+    unk = (bo > t_unk) & (bb > t_bg)
+    lab = np.where(unk, -1, lab)
+    rank = np.where(unk, bb - t_bg, score)  # unknowns ranked by how unlike background they are
+    k = [j for j in nms(boxes, rank, lab) if rank[j] > 0]
+    known = [j for j in k if lab[j] >= 0][:top]
+    # at most 3 unknowns, and only where no known detection already is
+    unknown = [j for j in k if lab[j] < 0 and all(cf.iou(boxes[j], boxes[i]) < 0.3 for i in known)][:3]
+    k = known + unknown
+    draw = ImageDraw.Draw(img)
+    for j in k:
+        x, y, w, h = boxes[j]
+        name = "unknown" if lab[j] < 0 else names[meta["cats"][lab[j]]]
+        col = (255, 160, 0) if lab[j] < 0 else (0, 200, 80)
+        draw.rectangle([x, y, x + w, y + h], outline=col, width=3)
+        draw.text((x + 3, y + 2), f"{name} {rank[j]:.0f}b", fill=col)
+        print(f"{name:<14} {'unlike background by' if lab[j] < 0 else 'saves'} {rank[j]:6.0f} bits | box {x:.0f},{y:.0f},{w:.0f},{h:.0f}")
+    out = out or os.path.splitext(path)[0] + ".det.jpg"
+    img.save(out)
+    print(f"{len(boxes)} proposals -> {len(k)} detections, drawn to {out}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["eval"]:
+        kw = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)
+        evaluate("refine" in sys.argv[2:], kw.get("props", "test_prop"))
+    elif sys.argv[1:2] == ["infer"]:
+        infer(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    else:
+        print(__doc__)
