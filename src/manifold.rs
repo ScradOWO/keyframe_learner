@@ -12,6 +12,8 @@
 //! - Raw EMNIST pixels, letters then digits, 36-way exam; NCM, 1-NN and the stage-4 keyframe model on the
 //!   same samples. `manifold val` picks (r, z, q) on val of seed 1; `manifold N r=.. z=.. q=..` runs the exam.
 //! - `one`: control where sleep keeps one patch per class (multi vs one).
+//! - `fonts`: rendered fonts instead of EMNIST. Speedups: `fast` (cached-dot bits), `par` (exam on all cores),
+//!   `short=M` (FlyHash shortlist of M keyframes before full scoring).
 //! - `fly`: the same memory on the 8,192-unit fly code instead of pixels (anchor = firing probabilities).
 
 use crate::data::{self, PIXELS, Sample};
@@ -28,6 +30,9 @@ pub struct Cfg {
     pub z: f32,
     pub q: f32,
     pub one: bool, // control: sleep forces one patch per class
+    pub fast: bool, // speedup: bits from cached dots (u.x, x.mu) in 8-lane loops
+    pub par: bool,  // speedup: exam over all cores
+    pub short: usize, // speedup: score only the `short` keyframes whose anchor fly-hash overlaps x most (0 = all)
 }
 
 struct Kf {
@@ -43,6 +48,7 @@ struct Kf {
     next_fit: usize,
     mu_sq: f32,            // |mu|^2 and u_k . mu, cached for the sparse (fly code) path
     umu: Vec<f32>,
+    hash: Vec<u32>,        // fly code of the anchor, for the shortlist
 }
 
 impl Kf {
@@ -50,7 +56,7 @@ impl Kf {
         self.raw.len() + self.coef.len()
     }
     fn new(x: &[f32], label: usize, s2: f32) -> Self {
-        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![] };
+        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![], hash: vec![] };
         k.logdet = x.len() as f32 * s2.ln();
         k.cache();
         k
@@ -58,6 +64,17 @@ impl Kf {
     fn cache(&mut self) {
         self.mu_sq = dot(&self.mu, &self.mu);
         self.umu = self.u.iter().map(|u| dot(u, &self.mu)).collect();
+    }
+    /// Same as `bits`, from cached dots: |x - mu|^2 = xx - 2 x.mu + |mu|^2, c_k = u_k.x - u_k.mu. `xx` = |x|^2.
+    fn bits_fast(&self, x: &[f32], xx: f32) -> f32 {
+        let mut res = xx - 2.0 * dot8(x, &self.mu) + self.mu_sq;
+        let mut quad = 0.0;
+        for ((u, l), um) in self.u.iter().zip(&self.lam).zip(&self.umu) {
+            let c = dot8(u, x) - um;
+            res -= c * c;
+            quad += c * c / l;
+        }
+        0.5 * (quad + res.max(0.0) / self.s2 + self.logdet) / LN2
     }
     /// Same as `bits` for a binary input given by its ON units, in O(k r) instead of O(d r).
     fn bits_idx(&self, h: &[u32]) -> f32 {
@@ -101,8 +118,21 @@ fn rebuild(mu: &[f32], u: &[Vec<f32>], c: &[f32]) -> Vec<f32> {
     x
 }
 
+/// Dot product in 8 independent lanes so the compiler can vectorize it.
+fn dot8(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0f32; 8];
+    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tail: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.zip(cb) {
+        for i in 0..8 {
+            acc[i] += x[i] * y[i];
+        }
+    }
+    acc.iter().sum::<f32>() + tail
+}
+
 fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
+    dot8(a, b)
 }
 
 /// Fit (mu, top-r directions, variances) to points by subspace iteration on the delta covariance.
@@ -139,7 +169,7 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, rng: &mut Rng) -> Kf 
     let s2 = ((tot - lam.iter().sum::<f32>()) / (d - r) as f32).max(1e-4);
     lam.iter_mut().for_each(|l| *l = l.max(s2 * 1.0001));
     let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
-    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![] };
+    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![], hash: vec![] };
     k.cache();
     if n >= YOUNG {
         let c: Vec<f32> = k.raw.iter().map(|p| k.bits(p)).collect();
@@ -281,11 +311,12 @@ pub struct Mem {
     pub pframes: usize,
     rng: Rng,
     pub sparse: bool, // inputs are binary fly codes: score over their ON units only
+    fly: Model,       // expansion used only for the shortlist hash
 }
 
 impl Mem {
     pub fn new(cfg: Cfg, seed: u64) -> Self {
-        Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ 0x3A_F01D), sparse: false }
+        Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ 0x3A_F01D), sparse: false, fly: Model::new(Config::default(), PIXELS, seed) }
     }
     fn on(&self, x: &[f32]) -> Option<Vec<u32>> {
         self.sparse.then(|| (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect())
@@ -295,7 +326,14 @@ impl Mem {
     }
     fn cost_h(&self, j: usize, x: &[f32], h: &Option<Vec<u32>>) -> f32 {
         let k = &self.kfs[j];
-        Self::kbits(k, x, h) - (k.n() as f32 / self.per_label[k.label] as f32).log2()
+        let b = if self.cfg.fast && h.is_none() { k.bits_fast(x, dot8(x, x)) } else { Self::kbits(k, x, h) };
+        b - (k.n() as f32 / self.per_label[k.label] as f32).log2()
+    }
+    /// Fly-hash every anchor (call once memory is fixed, before a shortlisted exam).
+    pub fn hash_all(&mut self) {
+        for k in self.kfs.iter_mut() {
+            k.hash = self.fly.expand(&k.mu);
+        }
     }
     fn cost(&self, j: usize, x: &[f32]) -> f32 {
         self.cost_h(j, x, &self.on(x))
@@ -305,6 +343,17 @@ impl Mem {
         (0..self.kfs.len()).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1))
     }
     pub fn predict(&self, x: &[f32]) -> usize {
+        if self.cfg.short > 0 && !self.sparse && self.kfs.len() > self.cfg.short {
+            // FlyHash shortlist: anchors sharing the most ON units with x, then full bits on those only
+            let mut on = vec![0u64; Config::default().d / 64];
+            for i in self.fly.expand(x) {
+                on[i as usize / 64] |= 1 << (i % 64);
+            }
+            let mut ov: Vec<(u32, usize)> = self.kfs.iter().enumerate().map(|(j, k)| (k.hash.iter().filter(|&&i| on[i as usize / 64] >> (i % 64) & 1 == 1).count() as u32, j)).collect();
+            ov.select_nth_unstable_by(self.cfg.short, |a, b| b.0.cmp(&a.0));
+            let h = None;
+            return ov[..self.cfg.short].iter().map(|&(_, j)| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(usize::MAX, |(j, _)| self.kfs[j].label);
+        }
         self.best(x).map_or(usize::MAX, |(j, _)| self.kfs[j].label)
     }
     /// Prediction among keyframes whose label is below `n` (e.g. letters only, after digits were learned).
@@ -391,11 +440,22 @@ struct Run {
     mb: f32,
     rebuild: f32,
     secs: f32,
+    t_learn: f32,
+    t_sleep: f32,
+    t_exam: f32,
 }
 
-fn acc(pred: impl Fn(&[f32]) -> usize, test: &[&Sample], digits: bool) -> f32 {
-    let t: Vec<&&Sample> = test.iter().filter(|s| (s.label >= 26) == digits).collect();
-    100.0 * t.iter().filter(|s| pred(&s.px) == s.label).count() as f32 / t.len() as f32
+fn acc(pred: impl Fn(&[f32]) -> usize + Sync, test: &[&Sample], digits: bool, par: bool) -> f32 {
+    let t: Vec<&Sample> = test.iter().copied().filter(|s| (s.label >= 26) == digits).collect();
+    let ok: usize = if par {
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = t.chunks(t.len().div_ceil(24).max(1)).map(|ch| { let pred = &pred; sc.spawn(move || ch.iter().filter(|s| pred(&s.px) == s.label).count()) }).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).sum()
+        })
+    } else {
+        t.iter().filter(|s| pred(&s.px) == s.label).count()
+    };
+    100.0 * ok as f32 / t.len() as f32
 }
 
 /// Learn letters then digits (sleep after each), score 36-way on `test`.
@@ -405,7 +465,9 @@ fn run(cfg: Cfg, grades: &[Vec<&Sample>], test: &[&Sample], seed: u64) -> Run {
     m.sparse = grades[0][0].px.len() > PIXELS;
     let mut rng = Rng::new(seed ^ 0x5EED);
     let mut l0 = 0.0;
+    let (mut t_learn, mut t_sleep, mut t_exam) = (0f32, 0f32, 0f32);
     for (gi, g) in grades.iter().enumerate() {
+        let t0 = Instant::now();
         let mut order: Vec<usize> = (0..g.len()).collect();
         for i in (1..order.len()).rev() {
             order.swap(i, rng.below(i + 1));
@@ -419,19 +481,31 @@ fn run(cfg: Cfg, grades: &[Vec<&Sample>], test: &[&Sample], seed: u64) -> Run {
         if m.sparse {
             eprintln!("  grade {gi}: sleep starts with {} keyframes, {:.0}s", m.keyframes(), t.elapsed().as_secs_f32());
         }
+        t_learn += t0.elapsed().as_secs_f32();
+        let t1 = Instant::now();
         m.sleep();
+        if cfg.short > 0 {
+            m.hash_all();
+        }
+        t_sleep += t1.elapsed().as_secs_f32();
         if m.sparse {
             eprintln!("  grade {gi}: sleep done, {} keyframes, {:.0}s", m.keyframes(), t.elapsed().as_secs_f32());
         }
         if gi == 0 {
-            l0 = acc(|x| m.predict(x), test, false);
+            l0 = acc(|x| m.predict(x), test, false, cfg.par);
         }
     }
     let seen: Vec<&Sample> = grades.iter().flatten().copied().collect();
+    let t2 = Instant::now();
+    let a = [acc(|x| m.predict(x), test, false, cfg.par), acc(|x| m.predict(x), test, true, cfg.par)];
+    t_exam += t2.elapsed().as_secs_f32();
     Run {
-        acc: [acc(|x| m.predict(x), test, false), acc(|x| m.predict(x), test, true)],
+        acc: a,
+        t_learn,
+        t_sleep,
+        t_exam,
         letters_after_g0: l0,
-        letters_26way_end: acc(|x| m.predict_below(x, 26), test, false),
+        letters_26way_end: acc(|x| m.predict_below(x, 26), test, false, cfg.par),
         kf: m.keyframes(),
         iframes: m.iframes,
         pframes: m.pframes,
@@ -441,8 +515,20 @@ fn run(cfg: Cfg, grades: &[Vec<&Sample>], test: &[&Sample], seed: u64) -> Run {
     }
 }
 
-fn load(seed: u64) -> Vec<Vec<Sample>> {
+fn load(seed: u64, fonts: bool) -> Vec<Vec<Sample>> {
     let gs = data::grades();
+    if fonts {
+        // Rendered fonts: whole font families go to train / val / exam (data::split_of), tagged with a prefix.
+        let mut v: Vec<Vec<Sample>> = gs.iter().map(data::load).collect();
+        let mut groups: Vec<String> = v.iter().flatten().map(|s| s.group.clone()).collect();
+        groups.sort();
+        groups.dedup();
+        for s in v.iter_mut().flatten() {
+            let p = match data::split_of(&groups, &s.group) { data::Split::Train => "train", data::Split::Val => "val", data::Split::Exam => "exam" };
+            s.group = format!("{p}:{}", s.group);
+        }
+        return v;
+    }
     vec![emnist::load("letters", &gs[0], seed), emnist::load("digits", &gs[1], seed)]
 }
 
@@ -493,8 +579,8 @@ fn baselines(grades: &[Vec<&Sample>], test: &[&Sample], seed: u64) -> Vec<(&'sta
     let kp = |x: &[f32]| km.predict(x).unwrap_or(usize::MAX);
     vec![
         ("1-NN (all examples)", [nn_acc(false), nn_acc(true)], all.len() as f32 * PIXELS as f32 * 2.0 / 1e6),
-        ("NCM (one mean per class)", [acc(ncm, test, false), acc(ncm, test, true)], 36.0 * PIXELS as f32 * 2.0 / 1e6),
-        ("stage-4 keyframes (fly)", [acc(kp, test, false), acc(kp, test, true)], f32::NAN),
+        ("NCM (one mean per class)", [acc(ncm, test, false, true), acc(ncm, test, true, true)], 36.0 * PIXELS as f32 * 2.0 / 1e6),
+        ("stage-4 keyframes (fly)", [acc(kp, test, false, true), acc(kp, test, true, true)], f32::NAN),
     ]
 }
 
@@ -505,14 +591,14 @@ fn d2(a: &[f32], b: &[f32]) -> f32 {
 pub fn main(args: &[String]) {
     let kv = |k: &str, d: f32| args.iter().find_map(|a| a.strip_prefix(&format!("{k}="))).map_or(d, |v| v.parse().expect("bad number"));
     if args.first().is_some_and(|a| a == "val") {
-        let data = load(1);
+        let data = load(1, args.iter().any(|a| a == "fonts"));
         let (grades, test) = split(&data, true);
         let mut cfgs = vec![];
         for r in [8, 16] {
-            cfgs.push(Cfg { r, z: 2.0, q: 1.0, one: true });
+            cfgs.push(Cfg { r, z: 2.0, q: 1.0, one: true, fast: false, par: false, short: 0 });
             for z in [2.0, 3.0] {
                 for q in [0.25, 1.0, 4.0] {
-                    cfgs.push(Cfg { r, z, q, one: false });
+                    cfgs.push(Cfg { r, z, q, one: false, fast: false, par: false, short: 0 });
                 }
             }
         }
@@ -529,11 +615,11 @@ pub fn main(args: &[String]) {
         return;
     }
     let seeds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(3);
-    let cfg = Cfg { r: kv("r", 8.0) as usize, z: kv("z", 2.0), q: kv("q", 1.0), one: args.iter().any(|a| a == "one") };
+    let cfg = Cfg { r: kv("r", 8.0) as usize, z: kv("z", 2.0), q: kv("q", 1.0), one: args.iter().any(|a| a == "one"), fast: args.iter().any(|a| a == "fast"), par: args.iter().any(|a| a == "par"), short: kv("short", 0.0) as usize };
     println!("exam, cfg {cfg:?}, seeds 1..={seeds} (letters / digits, 36-way, %)");
     let fly = args.iter().any(|a| a == "fly");
     for seed in 1..=seeds {
-        let mut data = load(seed);
+        let mut data = load(seed, args.iter().any(|a| a == "fonts"));
         if fly {
             // The office-hours version: memory works on the 8,192-unit fly code, so an anchor is the keyframe's
             // firing probabilities and a P-frame delta is (code - probabilities). Same expansion as stage 4.
@@ -548,8 +634,8 @@ pub fn main(args: &[String]) {
         let r = run(cfg, &grades, &test, seed);
         println!("seed {seed}:");
         println!(
-            "  {:<26} {:5.1} / {:5.1} | {:.1} MB | kf {} (I {} / P {}) | letters before digits {:.1}, after digits among letters only {:.1} | rebuild err {:.1}% | {:.0}s",
-            "manifold keyframes", r.acc[0], r.acc[1], r.mb, r.kf, r.iframes, r.pframes, r.letters_after_g0, r.letters_26way_end, r.rebuild, r.secs
+            "  {:<26} {:5.1} / {:5.1} | {:.1} MB | kf {} (I {} / P {}) | letters before digits {:.1}, after digits among letters only {:.1} | rebuild err {:.1}% | {:.1}s (learn {:.1}, sleep {:.1}, exam {:.2})",
+            "manifold keyframes", r.acc[0], r.acc[1], r.mb, r.kf, r.iframes, r.pframes, r.letters_after_g0, r.letters_26way_end, r.rebuild, r.secs, r.t_learn, r.t_sleep, r.t_exam
         );
         if fly || args.iter().any(|a| a == "nobase") {
             continue; // baselines are on pixels; run without `fly` / `nobase` for them
@@ -563,6 +649,18 @@ pub fn main(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_bits_match_dense() {
+        let mut rng = Rng::new(3);
+        let v = |rng: &mut Rng| -> Vec<f32> { (0..300).map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32).collect() };
+        let pts: Vec<Vec<f32>> = (0..80).map(|_| v(&mut rng)).collect();
+        let k = fit(0, pts, 6, 1.0, &mut rng);
+        for _ in 0..5 {
+            let x = v(&mut rng);
+            assert!((k.bits(&x) - k.bits_fast(&x, dot8(&x, &x))).abs() < 1e-3 * k.bits(&x).abs().max(1.0));
+        }
+    }
 
     #[test]
     fn sparse_bits_match_dense() {
