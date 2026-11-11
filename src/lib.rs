@@ -6,5 +6,6 @@ pub mod baseline;
 pub mod concept;
 pub mod data;
 pub mod emnist;
+pub mod manifold;
 pub mod encoder;
 pub mod model;

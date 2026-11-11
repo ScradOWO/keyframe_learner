@@ -1,0 +1,579 @@
+//! Manifold keyframes (stage M1, from the office-hours sketch): a keyframe is an anchor plus r PCA directions
+//! fitted to the deltas of its P-frames, so it covers a patch of the class manifold, not a point.
+//!
+//! - Cost of x under keyframe j = probabilistic-PCA code length in bits (coefficients along the r directions,
+//!   plus the residual off the patch), plus -log2 of the keyframe's share of its label.
+//! - P-frame: x joins the cheapest keyframe of its own label if it costs no more than that keyframe's gate
+//!   (mean + z sd of its members' costs). I-frame: otherwise, a new anchor at x.
+//!   A keyframe's patch is refitted when its member count doubles. Young keyframes (< YOUNG members) are isotropic and accept every match.
+//! - Sleep (end of each grade): fold tiny keyframes into big ones, split patches by 2-means and merge same-label pairs while total bits (data + q bits per stored
+//!   float) drop, then compress every P-frame to its r coefficients. Raw members are dropped, and
+//!   compressed keyframes are frozen from then on.
+//! - Raw EMNIST pixels, letters then digits, 36-way exam; NCM, 1-NN and the stage-4 keyframe model on the
+//!   same samples. `manifold val` picks (r, z, q) on val of seed 1; `manifold N r=.. z=.. q=..` runs the exam.
+//! - `one`: control where sleep keeps one patch per class (multi vs one).
+//! - `fly`: the same memory on the 8,192-unit fly code instead of pixels (anchor = firing probabilities).
+
+use crate::data::{self, PIXELS, Sample};
+use crate::emnist;
+use crate::model::{Config, Model, Rng};
+use std::time::Instant;
+
+const YOUNG: usize = 20;
+const LN2: f32 = std::f32::consts::LN_2;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cfg {
+    pub r: usize,
+    pub z: f32,
+    pub q: f32,
+    pub one: bool, // control: sleep forces one patch per class
+}
+
+struct Kf {
+    label: usize,
+    mu: Vec<f32>,
+    u: Vec<Vec<f32>>,      // unit, orthogonal directions
+    lam: Vec<f32>,         // variance along each direction
+    s2: f32,               // per-dim variance off the patch
+    logdet: f32,           // sum ln lam + (d - r) ln s2, cached
+    raw: Vec<Vec<f32>>,    // members not yet compressed
+    coef: Vec<Vec<f32>>,   // compressed P-frames: r numbers each, relative to (mu, u)
+    gate: f32,             // spawn threshold in bits
+    next_fit: usize,
+    mu_sq: f32,            // |mu|^2 and u_k . mu, cached for the sparse (fly code) path
+    umu: Vec<f32>,
+}
+
+impl Kf {
+    fn n(&self) -> usize {
+        self.raw.len() + self.coef.len()
+    }
+    fn new(x: &[f32], label: usize, s2: f32) -> Self {
+        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![] };
+        k.logdet = x.len() as f32 * s2.ln();
+        k.cache();
+        k
+    }
+    fn cache(&mut self) {
+        self.mu_sq = dot(&self.mu, &self.mu);
+        self.umu = self.u.iter().map(|u| dot(u, &self.mu)).collect();
+    }
+    /// Same as `bits` for a binary input given by its ON units, in O(k r) instead of O(d r).
+    fn bits_idx(&self, h: &[u32]) -> f32 {
+        let mut res = h.len() as f32 + self.mu_sq - 2.0 * h.iter().map(|&i| self.mu[i as usize]).sum::<f32>();
+        let mut quad = 0.0;
+        for ((u, l), um) in self.u.iter().zip(&self.lam).zip(&self.umu) {
+            let c = h.iter().map(|&i| u[i as usize]).sum::<f32>() - um;
+            res -= c * c;
+            quad += c * c / l;
+        }
+        0.5 * (quad + res.max(0.0) / self.s2 + self.logdet) / LN2
+    }
+    /// PPCA code length of x in bits (without the label-share term; constants shared by every keyframe dropped).
+    fn bits(&self, x: &[f32]) -> f32 {
+        let mut res = 0.0;
+        for (a, b) in x.iter().zip(&self.mu) {
+            res += (a - b) * (a - b);
+        }
+        let mut quad = 0.0;
+        for (u, l) in self.u.iter().zip(&self.lam) {
+            let c: f32 = u.iter().zip(x.iter().zip(&self.mu)).map(|(u, (a, b))| u * (a - b)).sum();
+            res -= c * c;
+            quad += c * c / l;
+        }
+        0.5 * (quad + res.max(0.0) / self.s2 + self.logdet) / LN2
+    }
+    fn points(&self) -> Vec<Vec<f32>> {
+        let mut p: Vec<Vec<f32>> = self.coef.iter().map(|c| rebuild(&self.mu, &self.u, c)).collect();
+        p.extend(self.raw.iter().cloned());
+        p
+    }
+}
+
+fn rebuild(mu: &[f32], u: &[Vec<f32>], c: &[f32]) -> Vec<f32> {
+    let mut x = mu.to_vec();
+    for (u, c) in u.iter().zip(c) {
+        for (x, u) in x.iter_mut().zip(u) {
+            *x += c * u;
+        }
+    }
+    x
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// Fit (mu, top-r directions, variances) to points by subspace iteration on the delta covariance.
+fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, rng: &mut Rng) -> Kf {
+    let (n, d) = (pts.len(), pts[0].len());
+    let mut mu = vec![0f32; d];
+    for p in &pts {
+        mu.iter_mut().zip(p).for_each(|(m, v)| *m += v / n as f32);
+    }
+    let del: Vec<Vec<f32>> = pts.iter().map(|p| p.iter().zip(&mu).map(|(a, b)| a - b).collect()).collect();
+    let tot: f32 = del.iter().map(|v| dot(v, v)).sum::<f32>() / n as f32;
+    let r = r.min(n / 10); // ~10 members per direction, or the patch overfits and its gate rejects everything new
+    let mut q: Vec<Vec<f32>> = (0..r).map(|_| (0..d).map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5).collect()).collect();
+    for _ in 0..12 {
+        let mut y = vec![vec![0f32; d]; r];
+        for v in &del {
+            for (yk, qk) in y.iter_mut().zip(&q) {
+                let c = dot(v, qk);
+                yk.iter_mut().zip(v).for_each(|(a, b)| *a += c * b);
+            }
+        }
+        for k in 0..r {
+            for j in 0..k {
+                let c = dot(&y[k], &y[j]);
+                let yj = y[j].clone();
+                y[k].iter_mut().zip(&yj).for_each(|(a, b)| *a -= c * b);
+            }
+            let nrm = dot(&y[k], &y[k]).sqrt().max(1e-12);
+            y[k].iter_mut().for_each(|a| *a /= nrm);
+        }
+        q = y;
+    }
+    let mut lam: Vec<f32> = q.iter().map(|u| del.iter().map(|v| dot(v, u).powi(2)).sum::<f32>() / n as f32).collect();
+    let s2 = ((tot - lam.iter().sum::<f32>()) / (d - r) as f32).max(1e-4);
+    lam.iter_mut().for_each(|l| *l = l.max(s2 * 1.0001));
+    let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
+    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![] };
+    k.cache();
+    if n >= YOUNG {
+        let c: Vec<f32> = k.raw.iter().map(|p| k.bits(p)).collect();
+        let m = c.iter().sum::<f32>() / n as f32;
+        let sd = (c.iter().map(|v| (v - m).powi(2)).sum::<f32>() / n as f32).sqrt();
+        k.gate = m + z * sd;
+    }
+    k
+}
+
+/// Total description length of a keyframe's points: data bits + q bits per stored float (anchor + directions).
+fn total_bits(k: &Kf, q: f32) -> f32 {
+    k.points().iter().map(|p| k.bits(p)).sum::<f32>() + q * (k.mu.len() * (1 + k.u.len())) as f32
+}
+
+/// 2-means split of a patch's points; Some(halves) if both can hold a patch and total bits drop.
+fn split_patch(k: &Kf, cfg: Cfg, rng: &mut Rng) -> Option<(Kf, Kf)> {
+    let pts = k.points();
+    if pts.len() < 2 * YOUNG {
+        return None;
+    }
+    // init: a random point and the point farthest from it
+    let a0 = rng.below(pts.len());
+    let b0 = (0..pts.len()).max_by(|&i, &j| d2(&pts[i], &pts[a0]).total_cmp(&d2(&pts[j], &pts[a0]))).unwrap();
+    let (mut ca, mut cb) = (pts[a0].clone(), pts[b0].clone());
+    let mut side = vec![false; pts.len()];
+    for _ in 0..10 {
+        side = pts.iter().map(|p| d2(p, &cb) < d2(p, &ca)).collect();
+        let mean = |want: bool| -> Option<Vec<f32>> {
+            let m: Vec<&Vec<f32>> = pts.iter().zip(&side).filter(|(_, s)| **s == want).map(|(p, _)| p).collect();
+            (!m.is_empty()).then(|| (0..m[0].len()).map(|d| m.iter().map(|p| p[d]).sum::<f32>() / m.len() as f32).collect())
+        };
+        match (mean(false), mean(true)) {
+            (Some(x), Some(y)) => (ca, cb) = (x, y),
+            _ => return None,
+        }
+    }
+    let (pa, pb): (Vec<_>, Vec<_>) = pts.into_iter().zip(side).partition(|(_, s)| !*s);
+    if pa.len() < YOUNG || pb.len() < YOUNG {
+        return None;
+    }
+    let x = fit(k.label, pa.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, rng);
+    let y = fit(k.label, pb.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, rng);
+    (total_bits(&x, cfg.q) + total_bits(&y, cfg.q) < total_bits(k, cfg.q)).then_some((x, y))
+}
+
+/// One label's sleep: refit, greedy nearest-anchor merges while total bits drop, then compress P-frames.
+fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
+    let mut rng = Rng::new(seed);
+    let label = kfs[0].label;
+    let merged0 = kfs.len() - 1;
+    let mut kfs: Vec<Kf> = if cfg.one {
+        vec![fit(label, kfs.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, &mut rng)]
+    } else {
+        // Keyframes too small to hold a patch are folded into their nearest big one before MDL merging;
+        // otherwise thousands of singletons either survive as noise or drag MDL into one patch per class.
+        let (big, small): (Vec<Kf>, Vec<Kf>) = kfs.into_iter().partition(|k| k.n() >= YOUNG);
+        if big.is_empty() {
+            vec![fit(label, small.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, &mut rng)]
+        } else {
+            let mut pts: Vec<Vec<Vec<f32>>> = big.iter().map(|k| k.points()).collect();
+            for k in &small {
+                let j = (0..big.len()).min_by(|&a, &b| d2(&big[a].mu, &k.mu).total_cmp(&d2(&big[b].mu, &k.mu))).unwrap();
+                pts[j].extend(k.points());
+            }
+            pts.into_iter().map(|p| fit(label, p, cfg.r, cfg.z, &mut rng)).collect()
+        }
+    };
+    let mut merged = if cfg.one { merged0 } else { 0 };
+    if !cfg.one {
+        // MDL split, the dual of merge: try 2-means on each patch, keep the halves if total bits drop.
+        // Online growth makes one broad first patch per class; splitting is what finds the class's modes.
+        let mut todo = kfs;
+        kfs = vec![];
+        while let Some(k) = todo.pop() {
+            match split_patch(&k, cfg, &mut rng) {
+                Some((x, y)) => {
+                    todo.push(x);
+                    todo.push(y);
+                }
+                None => kfs.push(k),
+            }
+        }
+    }
+    loop {
+        // each keyframe's nearest anchor
+        let mut pairs: Vec<(f32, usize, usize)> = (0..kfs.len())
+            .filter_map(|a| {
+                (0..kfs.len())
+                    .filter(|&b| b != a)
+                    .map(|b| (kfs[a].mu.iter().zip(&kfs[b].mu).map(|(x, y)| (x - y) * (x - y)).sum::<f32>(), a.min(b), a.max(b)))
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+            })
+            .collect();
+        pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+        pairs.dedup_by(|x, y| x.1 == y.1 && x.2 == y.2);
+        let mut done = vec![false; kfs.len()];
+        let mut out: Vec<Kf> = vec![];
+        let mut any = false;
+        for &(_, a, b) in &pairs {
+            if done[a] || done[b] {
+                continue;
+            }
+            let mut pts = kfs[a].points();
+            pts.extend(kfs[b].points());
+            let m = fit(kfs[a].label, pts, cfg.r, cfg.z, &mut rng);
+            if total_bits(&m, cfg.q) < total_bits(&kfs[a], cfg.q) + total_bits(&kfs[b], cfg.q) {
+                done[a] = true;
+                done[b] = true;
+                out.push(m);
+                merged += 1;
+                any = true;
+            }
+        }
+        for (i, k) in kfs.into_iter().enumerate() {
+            if !done[i] {
+                out.push(k);
+            }
+        }
+        kfs = out;
+        if !any {
+            break;
+        }
+    }
+    for k in kfs.iter_mut() {
+        let raw = std::mem::take(&mut k.raw);
+        let (mu, u) = (&k.mu, &k.u);
+        k.coef.extend(raw.iter().map(|p| u.iter().map(|u| u.iter().zip(p.iter().zip(mu)).map(|(u, (a, b))| u * (a - b)).sum()).collect::<Vec<f32>>()));
+    }
+    (kfs, merged)
+}
+
+pub struct Mem {
+    cfg: Cfg,
+    kfs: Vec<Kf>,
+    per_label: Vec<usize>,
+    s2_young: (f32, usize), // running mean of per-dim delta variance of P-frames, for new isotropic keyframes
+    pub iframes: usize,
+    pub pframes: usize,
+    rng: Rng,
+    pub sparse: bool, // inputs are binary fly codes: score over their ON units only
+}
+
+impl Mem {
+    pub fn new(cfg: Cfg, seed: u64) -> Self {
+        Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ 0x3A_F01D), sparse: false }
+    }
+    fn on(&self, x: &[f32]) -> Option<Vec<u32>> {
+        self.sparse.then(|| (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect())
+    }
+    fn kbits(k: &Kf, x: &[f32], h: &Option<Vec<u32>>) -> f32 {
+        h.as_ref().map_or_else(|| k.bits(x), |h| k.bits_idx(h))
+    }
+    fn cost_h(&self, j: usize, x: &[f32], h: &Option<Vec<u32>>) -> f32 {
+        let k = &self.kfs[j];
+        Self::kbits(k, x, h) - (k.n() as f32 / self.per_label[k.label] as f32).log2()
+    }
+    fn cost(&self, j: usize, x: &[f32]) -> f32 {
+        self.cost_h(j, x, &self.on(x))
+    }
+    fn best(&self, x: &[f32]) -> Option<(usize, f32)> {
+        let h = self.on(x);
+        (0..self.kfs.len()).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+    pub fn predict(&self, x: &[f32]) -> usize {
+        self.best(x).map_or(usize::MAX, |(j, _)| self.kfs[j].label)
+    }
+    /// Prediction among keyframes whose label is below `n` (e.g. letters only, after digits were learned).
+    pub fn predict_below(&self, x: &[f32], n: usize) -> usize {
+        let h = self.on(x);
+        (0..self.kfs.len()).filter(|&j| self.kfs[j].label < n).min_by(|&a, &b| self.cost_h(a, x, &h).total_cmp(&self.cost_h(b, x, &h))).map_or(usize::MAX, |j| self.kfs[j].label)
+    }
+    pub fn learn(&mut self, x: &[f32], label: usize) {
+        self.per_label[label] += 1;
+        // The label is known while learning: join the cheapest keyframe of this label if x is within its gate.
+        let h = self.on(x);
+        let own = (0..self.kfs.len()).filter(|&j| self.kfs[j].label == label).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((j, _)) = own {
+            let k = &self.kfs[j];
+            if Self::kbits(k, x, &h) <= k.gate {
+                let dv = x.iter().zip(&k.mu).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / x.len() as f32;
+                let (m, c) = self.s2_young;
+                self.s2_young = (m + (dv - m) / (c + 1) as f32, c + 1);
+                self.kfs[j].raw.push(x.to_vec());
+                self.pframes += 1;
+                if self.kfs[j].n() >= self.kfs[j].next_fit {
+                    let k = self.kfs.swap_remove(j);
+                    let f = fit(k.label, k.points(), self.cfg.r, self.cfg.z, &mut self.rng);
+                    self.kfs.push(f);
+                }
+                return;
+            }
+        }
+        self.kfs.push(Kf::new(x, label, self.s2_young.0.max(1e-3)));
+        self.iframes += 1;
+    }
+    /// Refit, merge same-label nearest-anchor pairs while total bits drop, then compress P-frames.
+    /// Labels never merge with each other, so each label sleeps on its own thread.
+    pub fn sleep(&mut self) -> (usize, usize) {
+        let cfg = self.cfg;
+        // Compressed keyframes stay frozen: points rebuilt from coefficients lie on the patch exactly, so a refit
+        // would shrink s2 to its floor and make every real input look surprising.
+        // shortcut: a keyframe that has both coefficients and new raw members (a label taught again later) is
+        // refitted from rebuilt + raw points, which underestimates s2; store the residual variance if that case matters.
+        let (frozen, old): (Vec<Kf>, Vec<Kf>) = std::mem::take(&mut self.kfs).into_iter().partition(|k| k.raw.is_empty());
+        let mut groups: std::collections::BTreeMap<usize, Vec<Kf>> = Default::default();
+        for k in old {
+            groups.entry(k.label).or_default().push(k);
+        }
+        let jobs: Vec<(Vec<Kf>, u64)> = groups.into_values().map(|g| (g, self.rng.next())).collect();
+        let done: Vec<(Vec<Kf>, usize)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = jobs.into_iter().map(|(g, seed)| sc.spawn(move || sleep_label(g, cfg, seed))).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let merged = done.iter().map(|d| d.1).sum();
+        self.kfs = done.into_iter().flat_map(|d| d.0).chain(frozen).collect();
+        (merged, self.kfs.len())
+    }
+    pub fn keyframes(&self) -> usize {
+        self.kfs.len()
+    }
+    /// Stored floats: anchor + directions + variances per keyframe, r coefficients per compressed P-frame.
+    pub fn floats(&self) -> usize {
+        self.kfs.iter().map(|k| k.mu.len() * (1 + k.u.len()) + k.lam.len() + 1 + k.coef.len() * k.u.len() + k.raw.len() * k.mu.len()).sum()
+    }
+    /// Mean relative squared error of rebuilding the given training points from their keyframe's coefficients.
+    pub fn rebuild_error(&self, xs: &[&Sample]) -> f32 {
+        let e: Vec<f32> = xs
+            .iter()
+            .map(|s| {
+                let j = (0..self.kfs.len()).filter(|&j| self.kfs[j].label == s.label).min_by(|&a, &b| self.cost(a, &s.px).total_cmp(&self.cost(b, &s.px))).unwrap();
+                let k = &self.kfs[j];
+                let c: Vec<f32> = k.u.iter().map(|u| u.iter().zip(s.px.iter().zip(&k.mu)).map(|(u, (a, b))| u * (a - b)).sum()).collect();
+                let rec = rebuild(&k.mu, &k.u, &c);
+                rec.iter().zip(&s.px).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / dot(&s.px, &s.px).max(1e-6)
+            })
+            .collect();
+        e.iter().sum::<f32>() / e.len() as f32
+    }
+}
+
+struct Run {
+    acc: [f32; 2], // letters, digits (36-way)
+    letters_after_g0: f32,
+    letters_26way_end: f32, // letters scored among letter keyframes only, after digits: equals letters_after_g0 if nothing was forgotten
+    kf: usize,
+    iframes: usize,
+    pframes: usize,
+    mb: f32,
+    rebuild: f32,
+    secs: f32,
+}
+
+fn acc(pred: impl Fn(&[f32]) -> usize, test: &[&Sample], digits: bool) -> f32 {
+    let t: Vec<&&Sample> = test.iter().filter(|s| (s.label >= 26) == digits).collect();
+    100.0 * t.iter().filter(|s| pred(&s.px) == s.label).count() as f32 / t.len() as f32
+}
+
+/// Learn letters then digits (sleep after each), score 36-way on `test`.
+fn run(cfg: Cfg, grades: &[Vec<&Sample>], test: &[&Sample], seed: u64) -> Run {
+    let t = Instant::now();
+    let mut m = Mem::new(cfg, seed);
+    m.sparse = grades[0][0].px.len() > PIXELS;
+    let mut rng = Rng::new(seed ^ 0x5EED);
+    let mut l0 = 0.0;
+    for (gi, g) in grades.iter().enumerate() {
+        let mut order: Vec<usize> = (0..g.len()).collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, rng.below(i + 1));
+        }
+        for (n, i) in order.into_iter().enumerate() {
+            m.learn(&g[i].px, g[i].label);
+            if m.sparse && n % 2000 == 0 {
+                eprintln!("  grade {gi}: {n} learned, {} keyframes, {:.0}s", m.keyframes(), t.elapsed().as_secs_f32());
+            }
+        }
+        if m.sparse {
+            eprintln!("  grade {gi}: sleep starts with {} keyframes, {:.0}s", m.keyframes(), t.elapsed().as_secs_f32());
+        }
+        m.sleep();
+        if m.sparse {
+            eprintln!("  grade {gi}: sleep done, {} keyframes, {:.0}s", m.keyframes(), t.elapsed().as_secs_f32());
+        }
+        if gi == 0 {
+            l0 = acc(|x| m.predict(x), test, false);
+        }
+    }
+    let seen: Vec<&Sample> = grades.iter().flatten().copied().collect();
+    Run {
+        acc: [acc(|x| m.predict(x), test, false), acc(|x| m.predict(x), test, true)],
+        letters_after_g0: l0,
+        letters_26way_end: acc(|x| m.predict_below(x, 26), test, false),
+        kf: m.keyframes(),
+        iframes: m.iframes,
+        pframes: m.pframes,
+        mb: m.floats() as f32 * 2.0 / 1e6,
+        rebuild: 100.0 * m.rebuild_error(&seen),
+        secs: t.elapsed().as_secs_f32(),
+    }
+}
+
+fn load(seed: u64) -> Vec<Vec<Sample>> {
+    let gs = data::grades();
+    vec![emnist::load("letters", &gs[0], seed), emnist::load("digits", &gs[1], seed)]
+}
+
+fn split<'a>(data: &'a [Vec<Sample>], val: bool) -> (Vec<Vec<&'a Sample>>, Vec<&'a Sample>) {
+    let train = |s: &Sample| s.group.starts_with("train:") || (!val && s.group.starts_with("val:"));
+    let test = |s: &Sample| if val { s.group.starts_with("val:") } else { s.group.starts_with("exam:") };
+    (data.iter().map(|g| g.iter().filter(|s| train(s)).collect()).collect(), data.iter().flatten().filter(|s| test(s)).collect())
+}
+
+fn baselines(grades: &[Vec<&Sample>], test: &[&Sample], seed: u64) -> Vec<(&'static str, [f32; 2], f32)> {
+    let all: Vec<&Sample> = grades.iter().flatten().copied().collect();
+    // 1-NN on every stored example, in parallel over test chunks
+    let nn_pred: Vec<usize> = std::thread::scope(|sc| {
+        let hs: Vec<_> = test
+            .chunks(test.len().div_ceil(24))
+            .map(|ch| {
+                let all = &all;
+                sc.spawn(move || {
+                    ch.iter()
+                        .map(|q| all.iter().min_by(|a, b| d2(&a.px, &q.px).total_cmp(&d2(&b.px, &q.px))).unwrap().label)
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let nn_acc = |digits: bool| {
+        let v: Vec<(usize, &&Sample)> = nn_pred.iter().copied().zip(test).filter(|(_, s)| (s.label >= 26) == digits).collect();
+        100.0 * v.iter().filter(|(p, s)| *p == s.label).count() as f32 / v.len() as f32
+    };
+    // NCM
+    let mut means = vec![vec![0f32; PIXELS]; 36];
+    let mut cnt = vec![0f32; 36];
+    for s in &all {
+        means[s.label].iter_mut().zip(&s.px).for_each(|(m, v)| *m += v);
+        cnt[s.label] += 1.0;
+    }
+    means.iter_mut().zip(&cnt).for_each(|(m, c)| m.iter_mut().for_each(|v| *v /= c));
+    let ncm = |x: &[f32]| (0..36).min_by(|&a, &b| d2(&means[a], x).total_cmp(&d2(&means[b], x))).unwrap();
+    // stage-4 keyframe model (fly expansion + Bernoulli keyframes), raw pixels, sleep after each grade
+    let mut km = Model::new(Config::default(), PIXELS, seed);
+    for g in grades {
+        for s in g {
+            km.learn(&s.px, s.label);
+        }
+        km.sleep();
+    }
+    let kp = |x: &[f32]| km.predict(x).unwrap_or(usize::MAX);
+    vec![
+        ("1-NN (all examples)", [nn_acc(false), nn_acc(true)], all.len() as f32 * PIXELS as f32 * 2.0 / 1e6),
+        ("NCM (one mean per class)", [acc(ncm, test, false), acc(ncm, test, true)], 36.0 * PIXELS as f32 * 2.0 / 1e6),
+        ("stage-4 keyframes (fly)", [acc(kp, test, false), acc(kp, test, true)], f32::NAN),
+    ]
+}
+
+fn d2(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
+}
+
+pub fn main(args: &[String]) {
+    let kv = |k: &str, d: f32| args.iter().find_map(|a| a.strip_prefix(&format!("{k}="))).map_or(d, |v| v.parse().expect("bad number"));
+    if args.first().is_some_and(|a| a == "val") {
+        let data = load(1);
+        let (grades, test) = split(&data, true);
+        let mut cfgs = vec![];
+        for r in [8, 16] {
+            cfgs.push(Cfg { r, z: 2.0, q: 1.0, one: true });
+            for z in [2.0, 3.0] {
+                for q in [0.25, 1.0, 4.0] {
+                    cfgs.push(Cfg { r, z, q, one: false });
+                }
+            }
+        }
+        let runs: Vec<Run> = std::thread::scope(|sc| {
+            let hs: Vec<_> = cfgs.iter().map(|&c| { let (g, t) = (&grades, &test); sc.spawn(move || run(c, g, t, 1)) }).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        println!("val, seed 1 (letters / digits, 36-way):");
+        for (c, r) in cfgs.iter().zip(&runs) {
+            println!("  {} r={:<2} z={} q={:<4}  {:5.1} / {:5.1}  all {:5.1} | letters before digits {:5.1} | kf {:>4} | {:.1} MB | {:.0}s", if c.one { "one  " } else { "multi" }, c.r, c.z, c.q, r.acc[0], r.acc[1], (26.0 * r.acc[0] + 10.0 * r.acc[1]) / 36.0, r.letters_after_g0, r.kf, r.mb, r.secs);
+        }
+        let b = cfgs.iter().zip(&runs).max_by(|a, b| (26.0 * a.1.acc[0] + 10.0 * a.1.acc[1]).total_cmp(&(26.0 * b.1.acc[0] + 10.0 * b.1.acc[1]))).unwrap();
+        println!("best: {:?}", b.0);
+        return;
+    }
+    let seeds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(3);
+    let cfg = Cfg { r: kv("r", 8.0) as usize, z: kv("z", 2.0), q: kv("q", 1.0), one: args.iter().any(|a| a == "one") };
+    println!("exam, cfg {cfg:?}, seeds 1..={seeds} (letters / digits, 36-way, %)");
+    let fly = args.iter().any(|a| a == "fly");
+    for seed in 1..=seeds {
+        let mut data = load(seed);
+        if fly {
+            // The office-hours version: memory works on the 8,192-unit fly code, so an anchor is the keyframe's
+            // firing probabilities and a P-frame delta is (code - probabilities). Same expansion as stage 4.
+            let m = Model::new(Config::default(), PIXELS, seed);
+            for s in data.iter_mut().flatten() {
+                let mut h = vec![0f32; Config::default().d];
+                m.expand(&s.px).iter().for_each(|&i| h[i as usize] = 1.0);
+                s.px = h;
+            }
+        }
+        let (grades, test) = split(&data, false);
+        let r = run(cfg, &grades, &test, seed);
+        println!("seed {seed}:");
+        println!(
+            "  {:<26} {:5.1} / {:5.1} | {:.1} MB | kf {} (I {} / P {}) | letters before digits {:.1}, after digits among letters only {:.1} | rebuild err {:.1}% | {:.0}s",
+            "manifold keyframes", r.acc[0], r.acc[1], r.mb, r.kf, r.iframes, r.pframes, r.letters_after_g0, r.letters_26way_end, r.rebuild, r.secs
+        );
+        if fly || args.iter().any(|a| a == "nobase") {
+            continue; // baselines are on pixels; run without `fly` / `nobase` for them
+        }
+        for (name, a, mb) in baselines(&grades, &test, seed) {
+            println!("  {name:<26} {:5.1} / {:5.1} | {mb:.1} MB", a[0], a[1]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_bits_match_dense() {
+        let mut rng = Rng::new(7);
+        let code = |rng: &mut Rng| -> Vec<f32> { (0..512).map(|_| if rng.below(8) == 0 { 1.0 } else { 0.0 }).collect() };
+        let pts: Vec<Vec<f32>> = (0..60).map(|_| code(&mut rng)).collect();
+        let k = fit(0, pts, 4, 1.0, &mut rng);
+        for _ in 0..5 {
+            let x = code(&mut rng);
+            let h: Vec<u32> = (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect();
+            assert!((k.bits(&x) - k.bits_idx(&h)).abs() < 1e-2 * k.bits(&x).abs().max(1.0));
+        }
+    }
+}

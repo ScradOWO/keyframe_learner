@@ -379,6 +379,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "concept") {
         return keyframe::concept::main(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "manifold") {
+        return keyframe::manifold::main(&args[1..]);
+    }
     let flag = |f: &str| args.iter().any(|a| a == f);
     let feat = match (flag("enc"), flag("cooc"), flag("ssl")) {
         (false, ..) => Features::Raw,
