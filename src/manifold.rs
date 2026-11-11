@@ -712,7 +712,7 @@ fn coco_main(args: &[String]) {
     let cal = |s: &Sample| s.group.parse::<u64>().unwrap() % 10 == 1;
     let hard = !args.iter().any(|a| a == "nohard"); // proposal-based crops: IoU >= 0.7 positives, hard negatives
     let (mut train, mut held) = (vec![], vec![]);
-    for name in ["train_gt", "train_bg", "train_pos", "train_hneg"] {
+    for name in ["train_gt", "train_bg", "train_pos", "train_hneg", "train_part"] {
         if hard || name.ends_with("gt") || name.ends_with("bg") {
             for s in coco_read(name) {
                 if !cal(&s) {

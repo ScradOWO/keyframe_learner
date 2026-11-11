@@ -9,11 +9,14 @@ Writes to datasets/coco/feats/ (.f32 = N x D little-endian float32 rows; .tsv = 
   {train,test}_bg     random boxes that overlap no object (IoU < 0.3 and < 50% of any object inside), label 80
   train_pos           proposals with IoU >= 0.7 to an object (that object's label, up to 8 per image)
   train_hneg          proposals that overlap no object (as bg), up to 12 per image, label 80
+  train_part          proposals on part of an object (best IoU < 0.5, not background), up to 12 per image, label 80:
+                      without them half a bear scores as "bear" and detections pile up on object parts (Fast R-CNN
+                      also trains IoU < 0.5 proposals as background)
   test_prop           proposals on test images (label -1)
 Proposals = whole image + 0.75 / 0.5 sliding windows + up to 1,000 selective-search boxes, the same for train and test.
 Selective search is seeded per image, so every run gives the same boxes.
 
-Run: .venv/bin/python scripts/coco_feats.py [max_images_per_split]
+Run: [COCO_SPLITS=train,test] .venv/bin/python scripts/coco_feats.py [max_images_per_split]
 """
 import ctypes, json, os, random, sys, time
 from multiprocessing import Pool
@@ -24,9 +27,9 @@ from transformers import AutoModel
 ROOT = os.path.join(os.path.dirname(__file__), "..", "datasets", "coco")
 OUT = os.environ.get("COCO_FEATS_OUT", os.path.join(ROOT, "feats"))
 MODEL = "facebook/dinov2-base"
-MIN_AREA, BG_PER_IMAGE, PROPS_PER_IMAGE, POS_PER_IMAGE, HNEG_PER_IMAGE = 32 * 32, 6, 1000, 8, 12
+MIN_AREA, BG_PER_IMAGE, PROPS_PER_IMAGE, POS_PER_IMAGE, HNEG_PER_IMAGE, PART_PER_IMAGE = 32 * 32, 6, 1000, 8, 12, 12
 MEAN, STD = np.array([0.485, 0.456, 0.406], np.float32), np.array([0.229, 0.224, 0.225], np.float32)
-KINDS = ("gt", "bg", "pos", "hneg", "prop")
+KINDS = ("gt", "bg", "pos", "hneg", "part", "prop")
 
 
 def iou(a, b):
@@ -111,15 +114,17 @@ def image_job(args):
     if split == "test":
         items += [("prop", b, -1) for b in props]
     else:
-        P, N = [], []
+        P, N, Q = [], [], []
         for b in props:
             best = max(((iou(b, a["bbox"]), a) for a in anns), key=lambda t: t[0], default=(0.0, None))
             if best[0] >= 0.7 and not best[1]["iscrowd"] and best[1]["area"] >= MIN_AREA:
                 P.append(("pos", b, cat_idx[best[1]["category_id"]]))
             elif is_background(b, anns):
                 N.append(("hneg", b, 80))
-        rng.shuffle(P), rng.shuffle(N)
-        items += P[:POS_PER_IMAGE] + N[:HNEG_PER_IMAGE]
+            elif best[0] < 0.5 and not best[1]["iscrowd"]:
+                Q.append(("part", b, 80))
+        rng.shuffle(P), rng.shuffle(N), rng.shuffle(Q)  # Q last: P and N stay as in earlier runs
+        items += P[:POS_PER_IMAGE] + N[:HNEG_PER_IMAGE] + Q[:PART_PER_IMAGE]
     crops = np.stack([crop_u8(img, b) for _, b, _ in items]) if items else np.zeros((0, 224, 224, 3), np.uint8)
     return im["id"], items, crops
 
@@ -161,9 +166,9 @@ def main():
         x = torch.from_numpy(u8).to("cuda").permute(0, 3, 1, 2).float().div_(255).sub_(mean).div_(std).half()
         return model(pixel_values=x).pooler_output.float().cpu().numpy()  # CLS token after layernorm
 
-    for split in ("train", "test"):
+    for split in os.environ.get("COCO_SPLITS", "train,test").split(","):
         imgs = [im for im in images if (im["id"] % 5 == 0) == (split == "test")][:limit]
-        kinds = ("gt", "bg", "prop") if split == "test" else ("gt", "bg", "pos", "hneg")
+        kinds = ("gt", "bg", "prop") if split == "test" else ("gt", "bg", "pos", "hneg", "part")
         out = {k: Writer(f"{split}_{k}") for k in kinds}
         t0, done = time.time(), 0
         tasks = [(im, by_img.get(im["id"], []), split, cat_idx) for im in imgs]

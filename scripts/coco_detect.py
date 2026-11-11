@@ -277,8 +277,8 @@ def evaluate(do_refine=False, props="test_prop", refine_top=20, k=3):
     # 1-NN head on the same features and train set (calibration images excluded, like the memory):
     # per-class distance to the nearest train object of that class, background distance to the nearest bg crop
     Tg, tg = read("train_gt"); P, p = read("train_pos")
-    Tb, tb = read("train_bg"); N, n = read("train_hneg")
-    Tg, tg = np.concatenate([Tg, P]), np.concatenate([tg, p]); Tb, tb = np.concatenate([Tb, N]), np.concatenate([tb, n])
+    Tb, tb = read("train_bg"); N, n = read("train_hneg"); Q, q = read("train_part")
+    Tg, tg = np.concatenate([Tg, P]), np.concatenate([tg, p]); Tb, tb = np.concatenate([Tb, N, Q]), np.concatenate([tb, n, q])
     Tg, tg, Tb = normalize(Tg[~is_cal(tg)]), torch.as_tensor(tg[~is_cal(tg), 5].astype(int), device=DEV), normalize(Tb[~is_cal(tb)])
     D, Db = [], []
     for i in range(0, len(Xn), 2048):
@@ -319,7 +319,7 @@ def evaluate(do_refine=False, props="test_prop", refine_top=20, k=3):
         row, lab, score = row[order], lab[order], score[order]
         img_of = rows[row, 0].astype(int)
         cut = np.flatnonzero(np.diff(img_of)) + 1
-        dets = []
+        dets, hit, n_true, n_pred = [], 0, 0, 0
         for seg in np.split(np.arange(len(row)), cut):
             if len(seg) == 0:
                 continue
@@ -337,28 +337,32 @@ def evaluate(do_refine=False, props="test_prop", refine_top=20, k=3):
                 keep = nms(bx, sc, lb)  # refined boxes may now overlap
                 bx, sc, lb = bx[keep], sc[keep], lb[keep]
             dets += [{"image_id": i, "category_id": meta["cats"][l], "bbox": [float(v) for v in b], "score": float(c)} for b, c, l in zip(bx, sc, lb)]
+            # image level: classes named with score > 0 (label beats background) vs classes present (>= 32^2)
+            pred, true = {meta["cats"][l] for l, c in zip(lb, sc) if c > 0}, truth[i]
+            hit, n_true, n_pred = hit + len(pred & true), n_true + len(true), n_pred + len(pred)
         E = COCOeval(gt, gt.loadRes(dets), "bbox")
         E.params.imgIds = img_ids
         E.params.areaRng = [[32 ** 2, 1e10]] * 4  # objects >= 32^2 only, matching what the memory was taught
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()):
             E.evaluate(); E.accumulate(); E.summarize()
-        return E.stats[0] * 100, E.stats[1] * 100
+        return E.stats[0] * 100, E.stats[1] * 100, 100 * hit / max(n_true, 1), 100 * hit / max(n_pred, 1)
 
+    truth = {i: {a["category_id"] for a in gt.loadAnns(gt.getAnnIds(imgIds=i, iscrowd=False)) if a["area"] >= cf.MIN_AREA} for i in img_ids}
     every = np.ones(len(rows), bool)
     kf1, kfk = candidates(L, bb, 1), candidates(L, bb, k)
     nn1, nnk = candidates(D, Db, 1), candidates(D, Db, k)
-    print("\nhead                                   mAP@[.5:.95]  AP50   (objects >= 32^2)")
+    print("\nhead                                   mAP@[.5:.95]  AP50  | image-level classes: recall  precision (score > 0)")
     heads = [("keyframe memory, top-1 label", *kf1, every), (f"keyframe memory, top-{k} labels", *kfk, every),
              (f"keyframe memory, top-{k}, unknowns out", *kfk, ~unk), ("1-NN, top-1 label", *nn1, every), (f"1-NN, top-{k} labels", *nnk, every)]
     for name, r, l, s, keep in heads:
-        a, a50 = ap(r, l, s, keep)
-        print(f"{name:<39}{a:8.1f}  {a50:6.1f}", flush=True)
+        a, a50, rec, pre = ap(r, l, s, keep)
+        print(f"{name:<39}{a:8.1f}  {a50:6.1f}  |  {rec:5.1f}  {pre:5.1f}", flush=True)
     if reg is not None:
-        a, a50 = ap(*kfk, every, regress=True)
+        a, a50, _, _ = ap(*kfk, every, regress=True)
         print(f"{f'keyframe memory, top-{k} + box deltas':<39}{a:8.1f}  {a50:6.1f}", flush=True)
     if do_refine:
-        a, a50 = ap(*kfk, every, True)
+        a, a50, _, _ = ap(*kfk, every, True)
         print(f"{f'keyframe memory, top-{k} + refine top {refine_top}':<39}{a:8.1f}  {a50:6.1f}", flush=True)
 
 
