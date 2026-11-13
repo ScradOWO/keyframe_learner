@@ -264,16 +264,20 @@ Open issues:
 
 ## Example images
 
-`coco_detect.py show` draws SAM + memory detections from the saved masks. Verdicts on six test images:
+SAM + memory detections on six test images, drawn by `coco_detect.py show` from the saved masks (80-class memory, `memory.bin`). White boxes are known-class detections, orange boxes are unknowns. Tinted regions are the SAM masks behind the drawn boxes.
 
-| image id | what it got right | what it got wrong |
-|---|---|---|
-| 285 | the bear, one box | |
-| 785 | person, skis | snow and poles labelled person |
-| 1000 | kids, rackets, backpack; trophy flagged unknown | handbags missed; green board labelled person |
-| 3845 | cup, fork, broccoli, carrot | chicken called broccoli; table missed |
-| 22705 | | purple-lit kitchen: refrigerator false positives |
-| 54605 | chair, cup, fork, person | cake and table missed |
+The class lists are right more often than the boxes are: most images have the right objects named, but with extra boxes on parts and background. This is the objectness gap from the table above.
+
+| | |
+|---|---|
+| ![285](docs/coco/000000000285.sam.jpg) | **285.** Found: bear. Truth: bear. One box, correct. |
+| ![785](docs/coco/000000000785.sam.jpg) | **785.** Found: person, skis. Truth: person, skis. Wrong: the slope, the poles and the person's arm get extra "person" boxes. |
+| ![1000](docs/coco/000000001000.sam.jpg) | **1000.** Found: person, tennis racket, backpack. Truth: person, tennis racket, handbag. The trophy (not a COCO class) is flagged unknown. Wrong: the handbags are missed, the green board is labelled person, and some kids get several boxes. |
+| ![3845](docs/coco/000000003845.sam.jpg) | **3845.** Found: cup, fork, broccoli, carrot, chair. Truth: cup, fork, broccoli, carrot, dining table. Wrong: pieces of chicken are called broccoli, a chair is boxed at the edge, and the table is missed. |
+| ![22705](docs/coco/000000022705.sam.jpg) | **22705.** Found: person, refrigerator, microwave, handbag. Truth: person, refrigerator, bottle, wine glass. Wrong: under purple light most of the kitchen is called refrigerator; the bottle and wine glass are missed. |
+| ![54605](docs/coco/000000054605.sam.jpg) | **54605.** Found: cup, fork, chair, person. Truth: cup, fork, chair, person, cake, dining table. Wrong: the cake, the table and the milkshake glass are missed, and a shirt is labelled cup. |
+
+Photos: COCO val2017, from Flickr. 285, 785, 1000, 22705 and 54605 are under [CC BY 2.0](http://creativecommons.org/licenses/by/2.0/); 3845 is under [CC BY-NC 2.0](http://creativecommons.org/licenses/by-nc/2.0/). Boxes and masks are drawn over the originals. Sources: [285](http://farm8.staticflickr.com/7434/9138147604_c6225224b8_z.jpg), [785](http://farm8.staticflickr.com/7015/6795644157_f019453ae7_z.jpg), [1000](http://farm5.staticflickr.com/4115/4906536419_6113bd7de4_z.jpg), [3845](http://farm1.staticflickr.com/221/492343191_d3a6407668_z.jpg), [22705](http://farm3.staticflickr.com/2338/1940631815_acd4f4458e_z.jpg), [54605](http://farm9.staticflickr.com/8396/8645114496_3c5bd1615f_z.jpg).
 
 ## Reproduce
 
@@ -299,7 +303,7 @@ cargo run --release -- manifold coco inc      # memory_inc1..4.bin for the CIL t
 .venv/bin/python scripts/coco_detect.py sam test      # SAM detection with the picked settings
 .venv/bin/python scripts/cil_baselines.py             # class-incremental table
 .venv/bin/python scripts/open_world.py                # unknown rule: dev tuning, then test
-.venv/bin/python scripts/coco_detect.py show test OUT_DIR 285 785 1000 3845 22705 54605
+.venv/bin/python scripts/coco_detect.py show test docs/coco 285 785 1000 3845 22705 54605
 ```
 
 SAM masks take about 2.5 s per image on a laptop GPU (about 40 minutes for cal + test).
