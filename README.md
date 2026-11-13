@@ -17,6 +17,7 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
 | Claude teacher (Haiku, medium effort) | free English from Haiku grounded from text; after one Opus-revised lesson, "me" instructions 84-94% (from 42-46%), box at parity with scripted words | first lessons failed the pre-registered bar; text tokens, not speech |
 | Concepts across scripts and languages | never-shown pairings (७ → "seven") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
 | New physics, found alone (L8 momentum world) | learns "a pushed block slides until something stops it" from its own observations: 86-88% of held-out slides predicted (L4: 0%); planning with it 84-85% vs unchanged L4 model 79-81% vs greedy 77-78% (paired wins) | the "no harm in the old world" check failed by 0.1 point (-2.1 vs a 2-point limit); two momentum-only planner settings were needed on dev |
+| COCO open-world detection ([COCO.md](COCO.md)) | 4-task class-incremental: 73.9 on task-1 objects after T4 with 5.16 MB (SLDA 63.3, replay 43-45, joint 79.6); SAM + memory AP50 19.8; U-recall 25.7% | COCO val2017 only, one seed, own task split; objectness caps known AP; A-OSE high |
 | Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
 
 ## Data
@@ -28,6 +29,7 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
   - EMNIST: `https://biometrics.nist.gov/cs_links/EMNIST/gzip.zip` (562 MB) into `datasets/emnist/`.
   - Speech Commands v2: `http://download.tensorflow.org/data/speech_commands_v0.02.tar.gz` (2.4 GB) into `datasets/speech_commands/`.
   - ARC-AGI: `https://github.com/fchollet/ARC-AGI/archive/refs/heads/master.zip` into `datasets/arc/`.
+  - COCO val2017: `http://images.cocodataset.org/zips/val2017.zip` and `http://images.cocodataset.org/annotations/annotations_trainval2017.zip` into `datasets/coco/` (see [COCO.md](COCO.md)).
 
 ## Run
 
