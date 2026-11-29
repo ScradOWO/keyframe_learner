@@ -2,7 +2,7 @@
 
 **CS 7170 Advanced Perception: Final Project Proposal**
 
-**Group members:** Atharva Keskar, Romit Basak, *[third member]*
+**Group members:** Atharva Keskar, Romit Basak, Darshan Kedari
 
 ---
 
