@@ -1,0 +1,12 @@
+# Keyframe memory for open-world detection. Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-29.
+# CS 7170 Advanced Perception. Standard library only, so it builds on CPU nodes without CUDA.
+[package]
+name = "kfmem"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
