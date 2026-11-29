@@ -1,0 +1,71 @@
+benchmark,method,task,metric,value,source
+M-OWODB,ORE (no EBUI),T1,u_recall,4.9,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T1,map_current,56.0,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T2,u_recall,2.9,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T2,map_previous,52.7,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T2,map_current,26.0,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T2,map_both,39.4,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T3,u_recall,3.9,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T3,map_previous,38.2,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T3,map_current,12.7,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T3,map_both,29.7,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T4,map_previous,29.6,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T4,map_current,12.4,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,ORE (no EBUI),T4,map_both,25.3,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T1,u_recall,7.5,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T1,map_current,59.2,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T2,u_recall,6.2,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T2,map_previous,53.6,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T2,map_current,33.5,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T2,map_both,42.9,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T3,u_recall,5.7,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T3,map_previous,38.3,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T3,map_current,15.8,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T3,map_both,30.8,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T4,map_previous,31.4,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T4,map_current,17.1,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,OW-DETR,T4,map_both,27.8,PROB Table 1 (M-OWODB) and CAT Table 1; the two tables agree
+M-OWODB,PROB,T1,u_recall,19.4,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T1,map_current,59.5,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T2,u_recall,17.4,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T2,map_previous,55.7,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T2,map_current,32.2,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T2,map_both,44.0,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T3,u_recall,19.6,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T3,map_previous,43.0,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T3,map_current,22.2,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T3,map_both,36.0,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T4,map_previous,35.7,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T4,map_current,18.9,PROB Table 1 (M-OWODB)
+M-OWODB,PROB,T4,map_both,31.5,PROB Table 1 (M-OWODB)
+M-OWODB,CAT,T1,u_recall,23.7,CAT Table 1
+M-OWODB,CAT,T1,map_current,60.0,CAT Table 1
+M-OWODB,CAT,T2,u_recall,19.1,CAT Table 1
+M-OWODB,CAT,T2,map_previous,55.5,CAT Table 1
+M-OWODB,CAT,T2,map_current,32.7,CAT Table 1
+M-OWODB,CAT,T2,map_both,44.1,CAT Table 1
+M-OWODB,CAT,T3,u_recall,24.4,CAT Table 1
+M-OWODB,CAT,T3,map_previous,42.8,CAT Table 1
+M-OWODB,CAT,T3,map_current,18.7,CAT Table 1
+M-OWODB,CAT,T3,map_both,34.8,CAT Table 1
+M-OWODB,CAT,T4,map_previous,34.4,CAT Table 1
+M-OWODB,CAT,T4,map_current,16.6,CAT Table 1
+M-OWODB,CAT,T4,map_both,29.9,CAT Table 1
+M-OWODB,ORE (no EBUI),T1,wi,0.0621,OW-DETR Table 5
+M-OWODB,ORE (no EBUI),T1,a_ose,10459,OW-DETR Table 5
+M-OWODB,ORE (no EBUI),T2,wi,0.0282,OW-DETR Table 5
+M-OWODB,ORE (no EBUI),T2,a_ose,10445,OW-DETR Table 5
+M-OWODB,ORE (no EBUI),T3,wi,0.0211,OW-DETR Table 5
+M-OWODB,ORE (no EBUI),T3,a_ose,7990,OW-DETR Table 5
+M-OWODB,OW-DETR,T1,wi,0.0571,OW-DETR Table 5
+M-OWODB,OW-DETR,T1,a_ose,10240,OW-DETR Table 5
+M-OWODB,OW-DETR,T2,wi,0.0278,OW-DETR Table 5
+M-OWODB,OW-DETR,T2,a_ose,8441,OW-DETR Table 5
+M-OWODB,OW-DETR,T3,wi,0.0156,OW-DETR Table 5
+M-OWODB,OW-DETR,T3,a_ose,6803,OW-DETR Table 5
+M-OWODB,"ORE (with EBUI, uses held-out unknown images; not an OWOD-fair comparison)",T1,wi,0.02193,ORE Table 2
+M-OWODB,"ORE (with EBUI, uses held-out unknown images; not an OWOD-fair comparison)",T1,a_ose,8234,ORE Table 2
+M-OWODB,"ORE (with EBUI, uses held-out unknown images; not an OWOD-fair comparison)",T2,wi,0.0154,ORE Table 2
+M-OWODB,"ORE (with EBUI, uses held-out unknown images; not an OWOD-fair comparison)",T2,a_ose,7772,ORE Table 2
+M-OWODB,"ORE (with EBUI, uses held-out unknown images; not an OWOD-fair comparison)",T3,wi,0.0081,ORE Table 2
+M-OWODB,"ORE (with EBUI, uses held-out unknown images; not an OWOD-fair comparison)",T3,a_ose,6634,ORE Table 2
