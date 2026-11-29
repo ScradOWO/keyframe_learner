@@ -1,0 +1,138 @@
+% Pilot report, two pages. Build: pdflatex pilot_report.tex
+% Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-26. CS 7170 Advanced Perception.
+% Every number comes from a results CSV under /scratch/basak.r/keyframe/results/ (run folders cited in the text).
+\documentclass[10pt]{article}
+\usepackage[letterpaper,margin=0.7in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\setlist{nosep,leftmargin=1.2em}
+\titlespacing*{\section}{0pt}{7pt}{3pt}
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection}{0.6em}{}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\newcommand{\run}[1]{\texttt{\small #1}}
+\begin{document}
+
+\begin{center}
+{\Large\bfseries Open-World Keyframe Detection: Pilot Report}\\[3pt]
+Atharva Keskar, Romit Basak, Darshan Kedari \quad$\cdot$\quad CS 7170 Advanced Perception \quad$\cdot$\quad November 26, 2026
+\end{center}
+
+\section{Goal and status}
+We are testing whether a memory of keyframes over frozen self-supervised features can do open-world object detection
+without gradient training: label known classes, flag everything else as unknown, and learn new classes without forgetting.
+The pipeline is SAM ViT-B box proposals, cropped and encoded by frozen DINOv2 ViT-B/14, then a classifier or memory that
+labels each box with a known class or ``unknown''. We evaluate on M-OWODB with the ORE evaluator.
+
+The proposal and feature pipeline, the shared cache, the evaluator and four baselines work end to end on task 1. The
+keyframe memory is not in the pilot yet: the old Keyframe Learner has been surveyed, and the Rust changes wait for the team's
+sign-off on that survey. All numbers below are from results CSVs on the Explorer cluster; run folders are given in
+\run{monospace}.
+
+\section{Pipeline, cache and compute}
+SAM's automatic masks become boxes, each box is cropped and encoded once by DINOv2 (sRGB, fp16, 768-d), and the
+proposals, ground-truth boxes and features go into one sharded cache that every method reads. A shard of 50 images is
+marked done only after it is fully written, so a killed job resumes where it stopped. Extraction progress (\run{20261126-002826\_pilot\_extraction\_s0}):
+
+\begin{center}\small
+\begin{tabular}{llrr}
+\toprule
+Set & Use & Images & Done \\
+\midrule
+M-OWODB test (\texttt{all\_task\_test}) & evaluation & 9,119 & 100\% \\
+Calibration (\texttt{all\_task\_val}) & all tuning, never learned from & 3,978 & 100\% \\
+Task-1 training images (VOC) & task 1 & 15,551 & 100\% \\
+COCO training images & tasks 2 to 4 & 95,481 & 22.0\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+SAM takes over 85\% of the time. Measured speed was 3.2 to 3.6\,s per image on V100-SXM2 nodes, 6.5 on T4 and 5.8 to 6.6
+on P100. Three V100-PCIE nodes ran at 19 to 29\,s per image and are now excluded. The faster A100 and H200 GPUs are fully
+booked, so the COCO run uses V100, T4 and the idle P100s of the course partition.
+
+\section{Pilot setup}
+Task 1 of M-OWODB (20 known classes, 60 later classes treated as unknown). Learners see 8,892 ground-truth boxes of the 20
+task-1 classes from 72 pinned training shards, with calibration and test images removed. Thresholds, method settings and
+mixing weights are chosen on the 3,978 calibration images only. Tests use the first 2,000 test images (COCO val2017) and a
+single seed. The baselines are nearest class mean (NCM), streaming LDA, 1-nearest-neighbour and a linear head. All share one
+detection rule: a box whose best class score falls below a threshold (set so 95\% of calibration seen-class boxes stay
+known) is reported as unknown, and class-wise NMS runs at IoU 0.5.
+
+\section{Baseline results and the background problem}
+\begin{center}\small
+\begin{tabular}{lrrrrrr}
+\toprule
+Method & Known mAP50 & U-Recall & A-OSE & WI & Accuracy on GT boxes & Stored bytes \\
+\midrule
+NCM & 3.86 & 8.83 & 4,229 & 0.0305 & 67.7 & 30,800 \\
+Streaming LDA & 4.68 & 8.99 & 4,190 & 0.0338 & 80.8 & 1,210,448 \\
+1-NN & 4.87 & 14.44 & 3,588 & 0.0315 & 69.7 & 13,667,004 \\
+Linear head (joint) & 5.68 & 12.09 & 4,013 & 0.0333 & 80.1 & 13,697,764 \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize Task 1, plain detection rule (\run{20261125-005743\_report\_plain\_s0}). Fine-tune and replay variants of
+the linear head equal joint training until task 2.}
+\end{center}
+
+The classifiers are sound (up to 80.8\% accuracy when given a real object box), yet known mAP is 3.9 to 5.7. The diagnosis
+(\run{20261125-011044\_report\_diagnose\_pinned\_s0}) shows why. SAM gives 95.1 proposals per image and covers 63.4\% of
+known-class test boxes at IoU 0.5, but only 8.9\% of proposals overlap any labelled object. The other 91\% are background
+(object parts, floor, sky) and each still receives a class label. Removing background with the test labels, which no real
+method can do, lifts NCM from 3.86 to 24.10, and labelling each proposal with its matching ground truth gives 53.92, the
+ceiling for these proposals.
+
+\section{Objectness ranking}
+We trained a small class-agnostic logistic regression on task-1 training proposals to score how much a proposal looks like a
+whole object. It uses geometry (SAM's mask quality, mask fill, relative size, elongation, nesting, border contact) with or
+without the DINOv2 feature. We tried two uses. A \emph{cut} drops proposals below an objectness threshold. \emph{Ranking}
+keeps every proposal and label and only changes the confidence used to order detections:
+\[ \text{confidence} = c^{\,1-\alpha}\cdot o^{\,\alpha}, \]
+where $c$ is the detection rule's confidence, $o$ the objectness probability, and $\alpha\in\{0,0.25,0.5,0.75,1\}$ is
+picked per method by known mAP on the calibration images.
+
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+& \multicolumn{4}{c}{Known mAP50 / U-Recall on test} \\
+\cmidrule(lr){2-5}
+Method & Plain & Best cut (geom+feat) & Ranking, geometry only & Ranking, geom+feat \\
+\midrule
+NCM & 3.86 / 8.83 & 5.78 / 6.41 & 10.44 / 9.08 & 12.06 / 9.08 \\
+Streaming LDA & 4.68 / 8.99 & 6.98 / 5.72 & 12.46 / 9.32 & 13.89 / 9.28 \\
+1-NN & 4.87 / 14.44 & 6.67 / 10.63 & 11.59 / 14.88 & 13.69 / 14.81 \\
+Linear head & 5.68 / 12.09 & 8.06 / 8.55 & 11.45 / 12.40 & 13.57 / 12.29 \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize Runs \run{report\_cut\_rank\_gf}, \run{report\_rank\_geom} and \run{report\_rank\_gf} (2026-11-25), with
+$\alpha$ chosen on calibration.}
+\end{center}
+
+Ranking is the best option so far. Known mAP rises to 2.4 to 3.1 times its plain value while U-Recall rises slightly for every
+method. AP depends on order, and ranking moves confident background boxes down without deleting anything; U-Recall ignores
+confidence, so it moves only because NMS keeps a slightly different set of boxes. The cut throws away unknown objects along with background, which costs up to 4.3
+points of U-Recall for at most 2.4 points of mAP, and adding a cut on top of ranking gave no further mAP gain. The
+calibration choice of $\alpha$ comes within 0.8 points of the best test value for every method. Wilderness Impact rises a
+little under ranking (linear head 0.0333 to 0.0397). Geometry-only ranking scores 1.4 to 2.1 points lower than geom+feat,
+but has higher unknown AP50 for every method. The feature-based scorer learns the 20 task-1 classes, so it keeps only about
+65\% of later-class objects at a threshold that keeps 90\% of known ones, against 87\% for geometry
+(\run{20261124-195927\_objectness\_study\_s0}). For that reason we suggest geometry as the cleaner open-world choice,
+pending the team's decision.
+
+\section{Limitations}
+\begin{itemize}
+\item Task 1 only, one seed, 2,000 of 9,119 test images, and learners trained on 72 of the 312 task-1 shards now available.
+\item WI is computed on the test list rather than ORE's WR1 list, of which only 4,952 of 9,903 images are cached. WI
+values are not comparable with published ones.
+\item Baselines use SAM proposals and frozen DINOv2, not a trained detector, so gaps to ORE, OW-DETR, PROB or CAT will not
+isolate the memory. DINOv2's pretraining data likely contains classes that are unknown in later tasks.
+\end{itemize}
+
+\end{document}
