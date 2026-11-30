@@ -93,25 +93,38 @@ def read_task(path):
     return rows["label"].astype(int), rows["x"].copy()
 
 
-def fit_offsets(S, y, seen, iters=300, damp=0.5):
+def fit_offsets(S, y, seen, iters=300, damp=0.5, min_rows=10, cap_q=0.99):
     """Per-class offsets in bits so that labelled rows are predicted in their true class proportions.
 
-    S: minus bits per class of the rows (pseudo-examples or calibration boxes), y: their classes. A fixed-point prior adjustment, not
-    gradient training: each pass moves every seen class's offset by log2(wanted share / predicted share), damped. The
-    offsets are centred to mean 0 over the seen classes; unseen classes get 0."""
+    S: minus bits per class of the rows (pseudo-examples or calibration boxes), y: their classes. A fixed-point prior
+    adjustment, not gradient training: each pass moves every fitted class's offset by log2(wanted share / predicted share),
+    damped. Two guards keep it finite. Classes with fewer than `min_rows` rows are not fitted and keep 0, since a share
+    measured on a handful of rows says little. Offsets are clipped to plus or minus the `cap_q` quantile of the gap between
+    the best score and the true class's score, the largest correction nearly any row needs; without the cap a class that
+    never wins keeps rising. Offsets are centred to mean 0 over the fitted classes; other classes get 0."""
     seen = np.asarray(seen)
-    L = S[:, seen].astype(np.float64) * np.log(2)
+    y = np.asarray(y)
+    fit = np.array([(y == c).sum() >= min_rows for c in seen])
+    out = np.zeros(S.shape[1])
+    if fit.sum() < 2:
+        return out
+    L = S[:, seen].astype(np.float64)
+    L = np.where(np.isfinite(L), L, -1e9)
     want = np.array([(y == c).mean() for c in seen])
+    rows = np.isin(y, seen)
+    own = L[rows, np.searchsorted(seen, y[rows])]
+    cap = max(float(np.quantile(L[rows].max(1) - own, cap_q)), 1.0) if rows.any() else 1.0
     b = np.zeros(len(seen))
     for _ in range(iters):
-        z = L + b * np.log(2)
+        z = (L + b) * np.log(2)
         z -= z.max(1, keepdims=True)
         p = np.exp(z)
         p /= p.sum(1, keepdims=True)
         got = np.maximum(p.mean(0), 1e-9)
-        b += damp * np.log2(np.maximum(want, 1e-9) / got)
-        b -= b.mean()
-    out = np.zeros(S.shape[1])
+        b[fit] += damp * np.log2(np.maximum(want[fit], 1e-9) / got[fit])
+        b[fit] -= b[fit].mean()
+        b = np.clip(b, -cap, cap)
+    b[~fit] = 0.0
     out[seen] = b
     return out
 

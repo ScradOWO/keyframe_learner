@@ -34,6 +34,19 @@ class Offsets(unittest.TestCase):
         self.assertAlmostEqual(float(b[[0, 1, 2]].mean()), 0.0, places=6)
         self.assertTrue((b[3:] == 0).all())
 
+    def test_offsets_stay_bounded_when_a_class_never_wins_or_has_few_rows(self):
+        rng = np.random.default_rng(1)
+        y = np.concatenate([np.repeat([0, 1, 2], 200), [3] * 3])
+        S = np.full((len(y), M.N_CLASSES), M.NEG, np.float32)
+        S[:, :4] = -50 - rng.random((len(y), 4)) * 4
+        S[np.arange(len(y)), y] += 3
+        S[:, 2] -= 5000  # class 2 is far too costly for any row, as with a class barely learned
+        b = KF.fit_offsets(S, y, [0, 1, 2, 3])
+        self.assertTrue(np.isfinite(b).all())
+        self.assertLess(float(np.abs(b).max()), 5100)
+        self.assertEqual(b[3], 0.0)  # 3 rows: not fitted
+        self.assertAlmostEqual(float(b[[0, 1, 2]].mean()), 0.0, places=6)
+
 
 @unittest.skipUnless(HAVE_KFMEM, "kfmem not built")
 class MemoryBias(unittest.TestCase):
