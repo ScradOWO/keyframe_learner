@@ -2,7 +2,7 @@
 
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-29. CS 7170 Advanced Perception.
 
-The memory is a Rust crate in `memory/` (binary `kfmem`). It was adapted from `keyframe_learner/src/manifold.rs`, which
+The memory is a Rust crate in `memory/` (binary `kfmem`). It was adapted from `src/manifold.rs` at the repository root, which
 stays unchanged as the reference. Python reaches it through `baselines/keyframe.py`, so it is run, thresholded and scored
 exactly like the baselines (`docs/baselines.md`).
 

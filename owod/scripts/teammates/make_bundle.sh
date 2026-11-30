@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds one extraction bundle per teammate from the unfinished shards of some COCO workers. Run from the repo root on the
+# Builds one extraction bundle per teammate from the unfinished shards of some COCO workers. Run from owod/ on the
 # Mac after syncing the code to Explorer:
 #     bash scripts/teammates/make_bundle.sh                 # defaults: workers 0,3 of 4, split between atharva and darshan
 #     FROM=0,1,2,3 NAMES=romit,atharva,darshan WEIGHTS=480,280,280 bash scripts/teammates/make_bundle.sh

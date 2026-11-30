@@ -2,7 +2,7 @@
 //!
 //! Authors: Atharva Keskar, Romit Basak, Darshan Kedari. Date: 2026-11-29. CS 7170 Advanced Perception.
 //!
-//! Adapted from Atharva's `keyframe_learner/src/manifold.rs`, which stays unchanged as the reference. The pieces kept from
+//! Adapted from Atharva's `src/manifold.rs` at the repository root, which stays unchanged as the reference. The pieces kept from
 //! it are the keyframe (`Kf`: anchor plus up to r principal directions, scored by its probabilistic-PCA code length), the
 //! fit with Ledoit-Wolf-style shrinkage, and sleep (fold small keyframes, split and merge while total bits drop, compress
 //! members to r coefficients, freeze). What changed for this project (see docs/memory.md):
@@ -27,7 +27,7 @@ pub const YOUNG: usize = 20;
 pub const N_CLASSES: usize = 80;
 const LN2: f32 = std::f32::consts::LN_2;
 
-/// SplitMix64, the same generator as `keyframe_learner/src/model.rs`.
+/// SplitMix64, the same generator as `src/model.rs` at the repository root.
 #[derive(Clone, Debug)]
 pub struct Rng(pub u64);
 
