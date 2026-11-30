@@ -65,8 +65,9 @@ All little-endian. `kfmem` writes the state and the deltas. `baselines/keyframe.
 | task file (TSK1) | `TSK1`, rows (u64), K (u32), number of allowed classes (u32), the allowed classes (u32 each), then per row: label (u32) and K f32 |
 | query file (QRY1) | `QRY1`, rows (u64), K (u32), then per row K f32 and the squared length the projection dropped (f32) |
 | scores | rows x 80 f32: minus bits per class, `-inf` for classes with no keyframe |
-| state (KFM2) | header: `KFM2`, version 1 (u32), K, r (u32), z, q, shrink (f32), growth (u32: 0 dl, 1 one, 2 gate), pool (u32), s2_off (f32), d_off (u32), running isotropic variance (f32, u64), generator state (u64), 80 class counts (u32 count, then u64 each), keyframe count (u32); then per keyframe: label (u32), r (u32), compressed-member count (u64), s2, logdet (f32), anchor (K f32), variances (r f32), directions (r x K f32) |
+| state (KFM2) | header: `KFM2`, version 2 (u32), K, r (u32), z, q, shrink (f32), growth (u32: 0 dl, 1 one, 2 gate), pool (u32), s2_off (f32), d_off (u32), running isotropic variance (f32, u64), generator state (u64), 80 class counts (u32 count, then u64 each), keyframe count (u32); then per keyframe: label (u32), r (u32), compressed-member count (u64), s2, logdet, member code-length mean and standard deviation (f32), anchor (K f32), variances (r f32), directions (r x K f32) |
 | deltas (KFD1) | `KFD1`, keyframe count (u32), then per keyframe: member count (u64), r (u32), members x r f32 coefficients |
 
+Version 1 files, without the two code-length numbers, still load; their keyframes then have no gate statistics.
 Keyframe records are written from the stored values alone, so a frozen keyframe's record is byte-identical in every later
 state. States are saved only between tasks, when every keyframe is frozen.

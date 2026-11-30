@@ -58,6 +58,39 @@ background, so object-like proposals rank first, known and unknown alike.
 
 The keyframe memory (`--methods keyframe`, `docs/memory.md`) goes through the same steps.
 
+## Comparing threshold rules (`--rules`)
+
+`--rules all` (or a comma-separated list) learns each method once and then evaluates every rule from the same scores,
+with one row per rule in `metrics.csv` (column `threshold_rule`). It overrides `--threshold` and `--accept`. The rules are
+in `baselines/rules.py`. Each is a novelty score plus a cutoff, written `<novelty>:<cut>`.
+
+Every rule labels a proposal with the method's best class, as before. It calls the proposal unknown when the novelty score
+falls below the cutoff.
+
+| novelty | what it is |
+|---|---|
+| raw | the best class score (rules a and b so far) |
+| norm | the best class score, centred and scaled per class by the median and spread of that class's own calibration boxes |
+| perclass | the best class score against a per-class cutoff that keeps 95% of that class's calibration boxes |
+| margin | best class score minus the second best |
+| energy | log-sum-exp of the seen classes' scores |
+| gate | memory only: the gate z-score of the closest keyframe of the best class, or how unusual the row's dropped part is, whichever is lower |
+| null | memory only: bits the best class saves over a class-agnostic "any object" memory |
+
+| cut | how it is set |
+|---|---|
+| s95 | keep 95% of calibration known boxes (rule a) |
+| hmean | the held-out share of rule b, averaged over the 4 folds |
+| hmedian | the same, with the median over the folds |
+| zero | 0 (perclass only, whose cutoffs are already per class) |
+
+The fold copies are built for every rule. Besides setting the held-out cuts, they give a calibration-only check for every
+rule: `cal_fold_ba` is the balanced accuracy of known boxes kept and hidden-class boxes flagged on the folds
+(`cal_fold_kept` and `cal_fold_flagged` are its two halves). For the held-out cuts it is optimistic, since their share was
+chosen on the same folds. `rule_bytes` counts what a rule stores on top of the method: 2 numbers per seen class for norm and
+perclass, 2 per keyframe plus 2 for gate, and the "any object" memory's keyframes for null.
+`experiments/summarize_rules.py` turns such runs into tables.
+
 ## Outputs
 
 `results/<run_id>/` holds `config.json` (arguments, seed, commit), `metrics.csv` (one row per method and task),

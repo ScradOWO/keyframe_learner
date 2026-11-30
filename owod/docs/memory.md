@@ -60,6 +60,10 @@ log.
 
 ## Scoring (`kfmem score`)
 
+When a keyframe freezes, it also stores the mean and standard deviation of its members' code lengths. `kfmem score
+--z-out FILE` uses them to write, per class, the z-score of the row under the class's closest keyframe. The gate threshold
+rule reads it (`docs/baselines.md`). These two numbers never change the scores themselves.
+
 The score of class c for a row is minus the bits of c's cheapest keyframe (code length, plus the share term, plus the
 off-space term). It is `-inf` for classes with no keyframe. The label is the class with the fewest bits. There is no
 unknown head. A proposal whose best score falls below the unknown threshold is reported as unknown (`docs/baselines.md`).
