@@ -36,6 +36,7 @@ import methods as M  # noqa: E402
 import objectness as O  # noqa: E402
 import bytes as B  # noqa: E402
 import owod_eval  # noqa: E402
+import rules as R  # noqa: E402
 import runlog  # noqa: E402
 
 ALL_METHODS = ["ncm", "slda", "knn", "linear_joint", "linear_ft", "linear_replay"]
@@ -45,6 +46,20 @@ def chunked_scores(m, feat, chunk=16384):
     """Scores of float16 cache rows, prepped and scored in chunks to bound memory."""
     out = [m.scores(data.prep(feat[i:i + chunk])) for i in range(0, len(feat), chunk)]
     return np.concatenate(out) if out else np.zeros((0, M.N_CLASSES), np.float32)
+
+
+def ext_scores(m, X):
+    """Everything the threshold rules read from a method on prepped rows: {"S": scores} for the baselines, plus the gate
+    z-scores, dropped-part bits and null-memory scores for the keyframe memory."""
+    return m.scores_ext(X) if hasattr(m, "scores_ext") else {"S": m.scores(X)}
+
+
+def chunked_ext(m, feat, chunk=16384):
+    """`ext_scores` of float16 cache rows in chunks."""
+    parts = [ext_scores(m, data.prep(feat[i:i + chunk])) for i in range(0, len(feat), chunk)]
+    if not parts:
+        return {"S": np.zeros((0, M.N_CLASSES), np.float32)}
+    return {k: (np.concatenate([p[k] for p in parts]) if parts[0][k] is not None else None) for k in parts[0]}
 
 
 def closed_set_acc(S, y, keep):
@@ -72,7 +87,8 @@ def method_factories(names, replay_mb, lr, wd, epochs, seed, device, kf=None):
             out += [lambda tag="", mb=mb: M.LinearHead("replay", budget_bytes=mb * 10**6, **lin) for mb in replay_mb]
         elif n == "keyframe":
             out.append(lambda tag="": KF.KeyframeMemory(kf["space"], os.path.join(kf["workdir"], "main" + tag), r=kf["r"],
-                                                       growth=kf["growth"], q=kf["q"], pool=kf["pool"], seed=seed))
+                                                       growth=kf["growth"], q=kf["q"], pool=kf["pool"], seed=seed,
+                                                       null=kf.get("null", False)))
         else:
             sys.exit(f"unknown method {n}; choose from {ALL_METHODS + ['keyframe']}")
     return out
@@ -124,6 +140,9 @@ def main():
                     help="unknown threshold: share = keep --accept of calibration known boxes; heldout = learn that share by "
                          "hiding a quarter of the seen classes from extra copies of each method (docs/baselines.md)")
     ap.add_argument("--heldout-folds", type=int, default=4)
+    ap.add_argument("--rules", default=None,
+                    help="comma-separated threshold rules from baselines/rules.py, or 'all'; every rule is evaluated from "
+                         "the same learned method, one row per rule (overrides --threshold and --accept)")
     ap.add_argument("--kf-K", type=int, default=64, help="keyframe memory: object-space dimension")
     ap.add_argument("--kf-r", type=int, default=16, help="keyframe memory: directions per keyframe")
     ap.add_argument("--kf-growth", default="dl", choices=("dl", "one", "gate"), help="keyframe memory: how keyframes are created")
@@ -194,7 +213,9 @@ def main():
         os.makedirs(kf_dir, exist_ok=True)
         np.savez(os.path.join(kf_dir, "object_space.npz"), mean=space["mean"], basis=space["basis"],
                  s2_off=space["s2_off"], d_off=space["d_off"])
-        kf = {"space": space, "workdir": kf_dir, "r": a.kf_r, "growth": a.kf_growth, "q": a.kf_q, "pool": a.kf_pool}
+        rule_list = R.ALL_RULES if a.rules == "all" else (a.rules.split(",") if a.rules else [])
+        kf = {"space": space, "workdir": kf_dir, "r": a.kf_r, "growth": a.kf_growth, "q": a.kf_q, "pool": a.kf_pool,
+              "null": any(r.startswith("null:") for r in rule_list)}
         log.info(f"object space K={a.kf_K} fit on {space['fit_rows']} of {int(rows_ok.sum())} task-1 training proposals in "
                  f"{time.time() - t1:.0f}s (dropped variance per dim {space['s2_off']:.4f})")
 
@@ -233,12 +254,15 @@ def main():
         return obj_test >= obj_thr[t], obj_cal >= obj_thr[t], obj_thr[t]
 
     # --- learn and evaluate ----------------------------------------------------------------------------------------
+    rule_list = R.ALL_RULES if a.rules == "all" else (a.rules.split(",") if a.rules else [])
+    for r in rule_list:
+        R.parse(r)
     rows, per_class = [], []
     fold_of = detect.heldout_folds(n_tasks=4, folds=a.heldout_folds, seed=a.seed)
     for factory in method_factories(names, replay_mb, lr, wd, a.epochs, a.seed, a.device, kf):
         m = factory()
         # rule (b): extra copies, each never shown the classes of one fold, learned task by task like the main copy
-        folds = [factory(f"_fold{f}") for f in range(a.heldout_folds)] if a.threshold == "heldout" else []
+        folds = [factory(f"_fold{f}") for f in range(a.heldout_folds)] if a.threshold == "heldout" or rule_list else []
         for t in range(a.tasks):
             X, y = sets[t]
             t1 = time.time()
@@ -248,68 +272,104 @@ def main():
             Xv, yv = data.seen_gt(val, n_seen)
             Xv = data.prep(Xv)
             m.tune(Xv, yv)
-            accept, shares = a.accept, None
-            if folds:
-                # section: held-out threshold rule, calibration boxes of seen classes only
-                shares = []
-                for f, fm in enumerate(folds):
-                    vis = fold_of[y] != f
-                    if vis.any():
-                        fm.learn(t, data.prep(X[vis]), y[vis])
-                    hid = fold_of[yv] == f
-                    if not fm.seen or not hid.any() or hid.all():
-                        shares.append(None)
-                        continue
-                    fm.tune(Xv[~hid], yv[~hid])
-                    shares.append(detect.heldout_share(fm.scores(Xv).max(1), hid))
-                accept = detect.choose_accept_heldout(shares)
-            Sv = m.scores(Xv)
-            tau, scale = detect.choose_threshold(Sv.max(1), accept)
+            # section: fold copies learn the task without their hidden classes (rule b, and the rules' fold proxy)
+            fold_data = []
+            for f, fm in enumerate(folds):
+                vis = fold_of[y] != f
+                if vis.any():
+                    fm.learn(t, data.prep(X[vis]), y[vis])
+                hid = fold_of[yv] == f
+                if not fm.seen or not hid.any() or hid.all():
+                    fold_data.append(None)
+                    continue
+                fm.tune(Xv[~hid], yv[~hid])
+                fold_data.append((ext_scores(fm, Xv) if rule_list else {"S": fm.scores(Xv)}, hid, list(fm.seen), fm))
+            ext_v = ext_scores(m, Xv) if rule_list else {"S": m.scores(Xv)}
+            Sv = ext_v["S"]
             keep, keep_cal, thr = proposal_masks(t)
-            S = chunked_scores(m, test_p["feat"][keep])
-            S_cal = chunked_scores(m, cal_p["feat"][keep_cal]) if cal_imageset else None
+            score_rows = chunked_ext if rule_list else (lambda mm, ff: {"S": chunked_scores(mm, ff)})
+            E = score_rows(m, test_p["feat"][keep])
+            E_cal = score_rows(m, cal_p["feat"][keep_cal]) if cal_imageset else None
             Sg = chunked_scores(m, test_g["feat"])
             gy, gd = test_g["label"], test_g["difficult"] == 0
-            for alpha in alphas:
-                dets = detect.make_detections(test_p["image_id"][keep], test_p["box"][keep], S, tau, scale, a.nms,
-                                              obj=obj_test_p[keep] if obj_test is not None else None, alpha=alpha)
-                res = owod_eval.evaluate_owod(dets, t, ann_dir, imageset, dedupe=a.dedupe, log=eval_log)
-                cal = {}
-                if cal_imageset:
-                    dc = detect.make_detections(cal_p["image_id"][keep_cal], cal_p["box"][keep_cal], S_cal, tau, scale, a.nms,
-                                                obj=obj_cal_p[keep_cal], alpha=alpha)
-                    rc = owod_eval.evaluate_owod(dc, t, ann_dir, cal_imageset, log=eval_log)
-                    cal = {"cal_known_map50": rc["known_map50"], "cal_images": n_cal_images}
-                row = {"method": m.name, "task": t + 1, "n_known": n_seen, "learn_boxes": len(y), "learn_sec": round(learn_sec, 2),
-                       "bytes": B.count_bytes(m.parts()),
-                       "bytes_with_deltas": B.count_bytes(m.parts_with_deltas()) if hasattr(m, "parts_with_deltas") else None,
-                       "n_keyframes": m.info["keyframes"] if getattr(m, "info", None) else None,
-                       "tau": tau, "threshold_rule": a.threshold, "accept": accept,
-                       "heldout_shares": json.dumps([None if v is None else round(v, 4) for v in shares]) if shares else None,
-                       "nms": a.nms,
-                       "objectness": a.objectness, "obj_keep": a.obj_keep if obj_test is not None else None,
-                       "obj_threshold": thr, "obj_alpha": alpha if obj_test is not None else None,
-                       "proposals_kept": float(keep.mean()),
-                       "eval_images": n_eval_images, "list_images": n_list_images, "dedupe": a.dedupe,
-                       **{k: v for k, v in res.items() if k not in ("task", "n_known", "per_class_ap50")}, **cal,
-                       "cal_gt_acc_seen": closed_set_acc(Sv, yv, np.ones(len(yv), bool)),
-                       "gt_acc_seen": closed_set_acc(Sg, gy, gd & (gy < n_seen)),
-                       "gt_acc_task1": closed_set_acc(Sg, gy, gd & (gy < 20))}
-                if hasattr(m, "eps"):
-                    row["slda_eps"] = m.eps
-                if hasattr(m, "wd"):
-                    row["linear_lr"], row["linear_wd"] = m.lr, m.wd
-                if getattr(m, "info", None):
-                    row["kf_pool_accepted"] = m.info["pool_accepted"]
-                    row["kf_splits"], row["kf_first"] = m.info["splits"], m.info["first"]
-                rows.append(row)
-                per_class += [{"method": m.name, "task": t + 1, "obj_alpha": row["obj_alpha"], "class": c, "ap50": v}
-                              for c, v in res["per_class_ap50"].items()]
-                runlog.write_metrics(run_dir, rows)
-                runlog.write_metrics(run_dir, per_class, "per_class.csv")
-                extra = f"  alpha {alpha:g}  cal known mAP {cal['cal_known_map50']:.2f}" if cal else ""
-                log.info(f"{m.name} task {t + 1}:{extra}  known mAP {row['known_map50']:.2f}  U-Recall {row['u_recall']:.2f}  "
-                         f"A-OSE {row['a_ose']}  WI {row['wi']:.4f}  bytes {row['bytes']}  learn {learn_sec:.1f}s")
+
+            # section: one thresholder per rule: labels and novelty margins (unknown below 0) for test and calibration
+            ths = []
+            if rule_list:
+                is_mem = isinstance(m, KF.KeyframeMemory)
+                fd = [d for d in fold_data if d is not None]
+                for rule in R.rules_for(rule_list, is_mem):
+                    fr = R.choose(rule, ext_v, yv, list(m.seen), fd, m if is_mem else None)
+                    rb = R.extra_floats(rule, n_seen, m.info["keyframes"] if is_mem and m.info else 0) * B.FLOAT_BYTES
+                    if rule.startswith("null:"):
+                        rb += B.count_bytes(m.null_parts())
+                    lab, nv = R.apply(fr, E, m.seen)
+                    labc, nvc = R.apply(fr, E_cal, m.seen) if E_cal else (None, None)
+                    ths.append({"rule": rule, "accept": fr["share"], "tau": fr["tau"], "scale": fr["scale"], "lab": lab,
+                                "nv": nv, "labc": labc, "nvc": nvc, "shares": None, "rule_bytes": rb,
+                                "fold": {k: fr[k] for k in ("fold_ba", "fold_kept", "fold_flagged")}})
+            else:
+                accept, shares = a.accept, None
+                if folds:
+                    shares = [None if d is None else detect.heldout_share(d[0]["S"].max(1), d[1]) for d in fold_data]
+                    accept = detect.choose_accept_heldout(shares)
+                tau, scale = detect.choose_threshold(Sv.max(1), accept)
+                S, Sc = E["S"], (E_cal["S"] if E_cal else None)
+                ths.append({"rule": a.threshold, "accept": accept, "tau": tau, "scale": scale, "lab": S.argmax(1),
+                            "nv": S.max(1) - tau, "labc": Sc.argmax(1) if Sc is not None else None,
+                            "nvc": Sc.max(1) - tau if Sc is not None else None, "shares": shares, "rule_bytes": 0,
+                            "fold": {}})
+            del E, E_cal
+
+            # section: evaluate every rule at every objectness weight, on test and on calibration images
+            for th in ths:
+                for alpha in alphas:
+                    dets = detect.make_detections_nv(test_p["image_id"][keep], test_p["box"][keep], th["lab"], th["nv"],
+                                                     th["scale"], a.nms, obj=obj_test_p[keep] if obj_test is not None else None,
+                                                     alpha=alpha)
+                    res = owod_eval.evaluate_owod(dets, t, ann_dir, imageset, dedupe=a.dedupe, log=eval_log)
+                    cal = {}
+                    if cal_imageset:
+                        dc = detect.make_detections_nv(cal_p["image_id"][keep_cal], cal_p["box"][keep_cal], th["labc"],
+                                                       th["nvc"], th["scale"], a.nms, obj=obj_cal_p[keep_cal], alpha=alpha)
+                        rc = owod_eval.evaluate_owod(dc, t, ann_dir, cal_imageset, log=eval_log)
+                        cal = {"cal_known_map50": rc["known_map50"], "cal_images": n_cal_images}
+                    shares = th["shares"]
+                    row = {"method": m.name, "task": t + 1, "n_known": n_seen, "learn_boxes": len(y),
+                           "learn_sec": round(learn_sec, 2),
+                           "bytes": B.count_bytes(m.parts()),
+                           "bytes_with_deltas": B.count_bytes(m.parts_with_deltas()) if hasattr(m, "parts_with_deltas") else None,
+                           "n_keyframes": m.info["keyframes"] if getattr(m, "info", None) else None,
+                           "tau": th["tau"], "threshold_rule": th["rule"], "accept": th["accept"],
+                           "heldout_shares": json.dumps([None if v is None else round(v, 4) for v in shares]) if shares else None,
+                           "rule_bytes": th["rule_bytes"],
+                           "cal_fold_ba": th["fold"].get("fold_ba"), "cal_fold_kept": th["fold"].get("fold_kept"),
+                           "cal_fold_flagged": th["fold"].get("fold_flagged"),
+                           "nms": a.nms,
+                           "objectness": a.objectness, "obj_keep": a.obj_keep if obj_test is not None else None,
+                           "obj_threshold": thr, "obj_alpha": alpha if obj_test is not None else None,
+                           "proposals_kept": float(keep.mean()),
+                           "eval_images": n_eval_images, "list_images": n_list_images, "dedupe": a.dedupe,
+                           **{k: v for k, v in res.items() if k not in ("task", "n_known", "per_class_ap50")}, **cal,
+                           "cal_gt_acc_seen": closed_set_acc(Sv, yv, np.ones(len(yv), bool)),
+                           "gt_acc_seen": closed_set_acc(Sg, gy, gd & (gy < n_seen)),
+                           "gt_acc_task1": closed_set_acc(Sg, gy, gd & (gy < 20))}
+                    if hasattr(m, "eps"):
+                        row["slda_eps"] = m.eps
+                    if hasattr(m, "wd"):
+                        row["linear_lr"], row["linear_wd"] = m.lr, m.wd
+                    if getattr(m, "info", None):
+                        row["kf_pool_accepted"] = m.info["pool_accepted"]
+                        row["kf_splits"], row["kf_first"] = m.info["splits"], m.info["first"]
+                    rows.append(row)
+                    per_class += [{"method": m.name, "task": t + 1, "threshold_rule": th["rule"], "obj_alpha": row["obj_alpha"],
+                                   "class": c, "ap50": v} for c, v in res["per_class_ap50"].items()]
+                    runlog.write_metrics(run_dir, rows)
+                    runlog.write_metrics(run_dir, per_class, "per_class.csv")
+                    extra = f"  alpha {alpha:g}  cal known mAP {cal['cal_known_map50']:.2f}" if cal else ""
+                    log.info(f"{m.name} task {t + 1} rule {th['rule']}:{extra}  known mAP {row['known_map50']:.2f}  "
+                             f"U-Recall {row['u_recall']:.2f}  A-OSE {row['a_ose']}  WI {row['wi']:.4f}  bytes {row['bytes']}  "
+                             f"learn {learn_sec:.1f}s")
     log.info(f"done in {time.time() - t0:.0f}s; results in {run_dir}")
 
 
