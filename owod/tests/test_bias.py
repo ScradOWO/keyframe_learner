@@ -1,0 +1,60 @@
+"""Tests for the keyframe memory's per-class offsets fitted on pseudo-examples (--kf-bias).
+Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-30. CS 7170 Advanced Perception."""
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+for sub in ("baselines", "eval", "pipeline"):
+    sys.path.insert(0, os.path.join(REPO, sub))
+import bytes as B  # noqa: E402
+import keyframe as KF  # noqa: E402
+import methods as M  # noqa: E402
+from test_baselines import HAVE_KFMEM, blobs  # noqa: E402
+
+
+class Offsets(unittest.TestCase):
+    def test_offsets_undo_a_class_that_wins_too_often(self):
+        rng = np.random.default_rng(0)
+        y = np.repeat([0, 1, 2], 300)
+        S = np.full((len(y), M.N_CLASSES), M.NEG, np.float32)
+        S[:, :3] = -50 - rng.random((len(y), 3)) * 4
+        S[np.arange(len(y)), y] += 3
+        S[:, 2] += 6  # class 2 is cheap for everything, like a new keyframe taking over old regions
+        before = (S.argmax(1) == y).mean()
+        b = KF.fit_offsets(S, y, [0, 1, 2])
+        after = ((S + b).argmax(1) == y).mean()
+        self.assertGreater(after, before + 0.2)
+        self.assertLess(b[2], b[0])
+        self.assertAlmostEqual(float(b[[0, 1, 2]].mean()), 0.0, places=6)
+        self.assertTrue((b[3:] == 0).all())
+
+
+@unittest.skipUnless(HAVE_KFMEM, "kfmem not built")
+class MemoryBias(unittest.TestCase):
+    def test_memory_with_offsets(self):
+        X1, y1 = blobs(list(range(0, 5)), per=60, seed=6)
+        X2, y2 = blobs(list(range(20, 25)), per=60, seed=7)
+        space = KF.fit_object_space(np.concatenate([X1, X2]), 16)
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = KF.KeyframeMemory(space, os.path.join(tmp, "a"), r=4, pool=10)
+            biased = KF.KeyframeMemory(space, os.path.join(tmp, "b"), r=4, pool=10, bias=True, bias_per_class=50)
+            for m in (plain, biased):
+                m.learn(0, X1, y1)
+                m.learn(1, X2, y2)
+            self.assertTrue(biased.name.endswith("_bias"))
+            # same keyframes, scores differ only by the per-class offsets
+            seen = plain.seen
+            diff = biased.scores(X1)[:, seen] - plain.scores(X1)[:, seen]
+            np.testing.assert_allclose(diff, np.broadcast_to(biased.offsets[seen], diff.shape), atol=1e-3)
+            self.assertGreaterEqual(biased.bias_info["pseudo_acc_after"], biased.bias_info["pseudo_acc_before"] - 0.01)
+            self.assertEqual(B.count_bytes(biased.parts()) - B.count_bytes(plain.parts()), 10 * B.FLOAT_BYTES)
+
+
+if __name__ == "__main__":
+    unittest.main()
