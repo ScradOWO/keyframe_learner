@@ -11,6 +11,7 @@ rule the runs use. Run folders are found by name: pilot_* (VOC check, task 1), f
 (4 tasks), abl_kf_* (ablations). The newest folder wins when a name repeats. Every table names the run folders it came from.
 """
 import argparse
+import csv
 import glob
 import os
 import re
@@ -106,6 +107,22 @@ def main():
     parts += ["## Ablations", "",
               table(["run", "method", "task", "accept", "keyframes", "known mAP", "U-Recall", "WI", "A-OSE", "task-1 GT acc",
                      "bytes", "bytes with deltas", "learn s"], rows), ""]
+    # section: published M-OWODB numbers beside the memory's (rule a), copied from eval/published, nothing estimated
+    pub = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "eval", "published", "m_owodb_published.csv")
+    cols = ("u_recall", "wi", "a_ose", "map_previous", "map_current", "map_both")
+    vals = {}
+    with open(pub) as f:
+        for r in csv.DictReader(f):
+            vals.setdefault((r["method"], int(r["task"].lstrip("T"))), {})[r["metric"]] = float(r["value"])
+    rows = [(m, t) + tuple(v.get(c) for c in cols) for (m, t), v in sorted(vals.items())]
+    ours = cells([latest(R, f"full_kf_{tag}")])
+    # WI, A-OSE and U-Recall are undefined at task 4 (no unknowns left), so those cells stay blank as in the papers
+    rows += [("ours: " + r["method"], int(r["task"])) + tuple(None if int(r["task"]) == 4 else r[c] for c in ("u_recall", "wi", "a_ose"))
+             + (r["prev_map50"], r["curr_map50"], r["known_map50"]) for r in sorted(ours.values(), key=lambda r: int(r["task"]))]
+    parts += ["## Published M-OWODB results", "",
+              "Copied from the papers listed in eval/published/CITATIONS.md. Those systems train detectors with their own "
+              "backbones and proposals, so the gaps do not isolate the memory.", "",
+              table(["method", "task", "U-Recall", "WI", "A-OSE", "prev mAP", "curr mAP", "known mAP"], rows), ""]
     text = "\n".join(parts)
     print(text)
     if a.out:
