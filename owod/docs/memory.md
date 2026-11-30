@@ -42,6 +42,21 @@ class only adds keyframes beside them.
 `--kf-growth one` keeps one keyframe per class (the ablation). `--kf-growth gate` restores the old rule, where an example
 the gate rejects becomes a new keyframe at once. That option exists for a later comparison.
 
+## Per-class offsets (`--kf-bias`, experimental)
+
+New keyframes can encode an old class's regions more cheaply than that class's own frozen keyframes do. When that happens,
+old-class boxes get labelled as the new class even though no frozen keyframe changed. `--kf-bias` adds one offset in bits
+per class to counter this:
+
+1. After each task, `kfmem sample` draws pseudo-examples from the saved keyframes (200 per class, shared among a class's
+   keyframes by member count). Each keyframe is a probabilistic PCA model, so this needs no stored examples and works the
+   same with the deltas dropped.
+2. The memory scores those pseudo-examples. `keyframe.fit_offsets` then moves each class's offset by
+   log2(wanted share / predicted share) until the pseudo-examples are labelled in their true proportions. It is a fixed-point
+   prior adjustment, not gradient training.
+3. Scores become minus bits plus the offset. The offsets are refitted after every task, while the keyframes stay frozen. They
+   add one stored number per seen class, which `bytes` includes. The run names carry `_bias`.
+
 ## The description-length test
 
 Costs are in bits. q is the number of bits charged per stored number. It is 16, what an f16 really costs, so description
