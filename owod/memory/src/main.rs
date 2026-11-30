@@ -91,12 +91,13 @@ fn score(a: &HashMap<String, String>) {
     if k != m.cfg.k {
         die(&format!("query rows have {k} numbers, memory expects K = {}", m.cfg.k));
     }
-    let s = m.score(&rows, threads(a));
-    let mut b = Vec::with_capacity(s.len() * 4);
-    for v in s {
-        b.extend(v.to_le_bytes());
+    let (s, z) = m.score_z(&rows, threads(a));
+    let f32_bytes = |v: Vec<f32>| -> Vec<u8> { v.into_iter().flat_map(|x| x.to_le_bytes()).collect() };
+    write(need(a, "out"), &f32_bytes(s));
+    // optional: per-class gate z-scores for the gate threshold rule, same layout as the scores
+    if let Some(p) = a.get("z-out") {
+        write(p, &f32_bytes(z));
     }
-    write(need(a, "out"), &b);
 }
 
 /// Print a saved memory's size as JSON.
