@@ -57,6 +57,15 @@ per class to counter this:
 3. Scores become minus bits plus the offset. The offsets are refitted after every task, while the keyframes stay frozen. They
    add one stored number per seen class, which `bytes` includes. The run names carry `_bias`.
 
+On the smoke run the pseudo-examples were already labelled correctly 99.98% of the time before any offset was fitted. A
+keyframe's own samples always fit that keyframe well, so they cannot show it taking over another class's real boxes, and
+the offsets barely moved.
+
+`--kf-bias cal` fits the same offsets on real data instead: the calibration boxes of the classes seen so far, in the
+memory's `tune` step, which every method already runs on those boxes after each task. It reads no test images and no
+labels of future classes. Rows record accuracy on those boxes before and after the fit, split into old and new classes
+(`kf_cal_old_acc_before` and the like). The run names carry `_calbias`. `--kf-bias` with no value still means `pseudo`.
+
 ## The description-length test
 
 Costs are in bits. q is the number of bits charged per stored number. It is 16, what an f16 really costs, so description

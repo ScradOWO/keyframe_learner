@@ -130,8 +130,9 @@ def main():
     ap.add_argument("--kf-growth", default="dl", choices=("dl", "one", "gate"), help="keyframe memory: how keyframes are created")
     ap.add_argument("--kf-q", type=float, default=16.0, help="keyframe memory: bits per stored number in description length")
     ap.add_argument("--kf-pool", type=int, default=40, help="keyframe memory: pool size that triggers the description-length test")
-    ap.add_argument("--kf-bias", action="store_true",
-                    help="keyframe memory: per-class offsets fitted on pseudo-examples drawn from the keyframes after each task")
+    ap.add_argument("--kf-bias", nargs="?", const="pseudo", default=None, choices=("pseudo", "cal"),
+                    help="keyframe memory: per-class offsets refit after each task, on pseudo-examples drawn from the "
+                    "keyframes (pseudo, the default when the flag has no value) or on calibration boxes of seen classes (cal)")
     ap.add_argument("--kf-space-rows", type=int, default=200000, help="proposal rows sampled to fit the object space")
     ap.add_argument("--name", default="baselines")
     a = ap.parse_args()
@@ -198,7 +199,7 @@ def main():
         np.savez(os.path.join(kf_dir, "object_space.npz"), mean=space["mean"], basis=space["basis"],
                  s2_off=space["s2_off"], d_off=space["d_off"])
         kf = {"space": space, "workdir": kf_dir, "r": a.kf_r, "growth": a.kf_growth, "q": a.kf_q, "pool": a.kf_pool,
-              "bias": a.kf_bias}
+              "bias": a.kf_bias or False}
         log.info(f"object space K={a.kf_K} fit on {space['fit_rows']} of {int(rows_ok.sum())} task-1 training proposals in "
                  f"{time.time() - t1:.0f}s (dropped variance per dim {space['s2_off']:.4f})")
 

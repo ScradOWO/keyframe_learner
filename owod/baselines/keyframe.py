@@ -94,9 +94,9 @@ def read_task(path):
 
 
 def fit_offsets(S, y, seen, iters=300, damp=0.5):
-    """Per-class offsets in bits so that the memory's own pseudo-examples are labelled in their true proportions.
+    """Per-class offsets in bits so that labelled rows are predicted in their true class proportions.
 
-    S: minus bits per class of the pseudo-examples, y: the class each was drawn from. A fixed-point prior adjustment, not
+    S: minus bits per class of the rows (pseudo-examples or calibration boxes), y: their classes. A fixed-point prior adjustment, not
     gradient training: each pass moves every seen class's offset by log2(wanted share / predicted share), damped. The
     offsets are centred to mean 0 over the seen classes; unseen classes get 0."""
     seen = np.asarray(seen)
@@ -131,17 +131,21 @@ class KeyframeMemory(M.Learner):
 
     def __init__(self, space, workdir, r=16, growth="dl", q=16.0, z=3.0, shrink=300.0, pool=40, seed=0, threads=None,
                  bias=False, bias_per_class=200):
-        """bias: after each task, set one offset per class from pseudo-examples drawn from the keyframes
-        (`fit_offsets`), so that new classes' keyframes cannot take over old classes' regions unchecked."""
+        """bias: one offset per class in bits (`fit_offsets`), refit after each task, so that new classes' keyframes
+        cannot take over old classes' regions unchecked. "pseudo" (or True) fits them on pseudo-examples drawn from the
+        keyframes right after learning; "cal" fits them in `tune` on the calibration boxes of the classes seen so far."""
         super().__init__()
         self.space, self.workdir = space, workdir
         self.r, self.growth, self.q, self.z, self.shrink, self.pool, self.seed = r, growth, q, z, shrink, pool, seed
         self.threads = threads
         self.name = f"keyframe_K{space['k']}_r{r}_{growth}"
         self.state, self.deltas, self.info, self.steps = None, None, None, []
-        self.bias, self.bias_per_class = bias, bias_per_class
-        if bias:
-            self.name += "_bias"
+        self.bias = "pseudo" if bias is True else (bias or False)
+        if self.bias not in (False, "pseudo", "cal"):
+            raise ValueError(f"unknown bias source {bias}")
+        self.bias_per_class = bias_per_class
+        if self.bias:
+            self.name += "_bias" if self.bias == "pseudo" else "_calbias"
         self.offsets, self.bias_info = np.zeros(M.N_CLASSES), None
         os.makedirs(workdir, exist_ok=True)
 
@@ -170,8 +174,25 @@ class KeyframeMemory(M.Learner):
         os.remove(task_file)  # the features are in the cache already; keep only the memory
         self.state, self.deltas = out, deltas
         self.steps.append(self.info)
-        if self.bias:
+        if self.bias == "pseudo":
             self._fit_bias(n + 1)
+
+    def tune(self, Xval, yval):
+        """With bias "cal": refit the offsets on calibration boxes of the seen classes (their labels only)."""
+        if self.bias != "cal" or self.state is None:
+            return
+        yval = np.asarray(yval)
+        S = self._raw_scores(project(Xval, self.space))
+        self.offsets = fit_offsets(S, yval, self.seen)
+        new = np.isin(yval, data.task_classes(len(self.steps) - 1))
+        every = np.ones(len(yval), bool)
+        acc = lambda T, w: float((T.argmax(1)[w] == yval[w]).mean()) if w.any() else float("nan")
+        self.bias_info = {"cal_rows": len(yval), "cal_acc_before": acc(S, every),
+                          "cal_acc_after": acc(S + self.offsets, every), "cal_old_acc_before": acc(S, ~new),
+                          "cal_old_acc_after": acc(S + self.offsets, ~new), "cal_new_acc_before": acc(S, new),
+                          "cal_new_acc_after": acc(S + self.offsets, new),
+                          "offset_range": float(np.ptp(self.offsets[self.seen]))}
+        np.save(os.path.join(self.workdir, f"offsets{len(self.steps)}.npy"), self.offsets)
 
     def _fit_bias(self, n):
         """Draw pseudo-examples from the saved keyframes, score them, and refit the per-class offsets."""
