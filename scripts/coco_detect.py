@@ -4,50 +4,59 @@
   .venv/bin/python scripts/coco_detect.py infer IMG [OUT]   boxes on one image, drawn to OUT (default IMG.det.jpg)
   .venv/bin/python scripts/coco_detect.py sam cal|test [T=30 a=1 theta=0.8 rho=0] [mem=memory_t1.bin known=20]
       SAM proposals + memory (scripts/sam_props.py first); `sam cal` grids the score settings on calibration images
+  .venv/bin/python scripts/open_world.py calibrate [out=ow_calibration.json]   write the calibration artifact (cal images only)
+  .venv/bin/python scripts/coco_detect.py open IMG [OUT] [cal=ow_calibration.json mem= known= device=cpu json=]
+      best evaluated open-world pipeline (SAM + memory + unknown rule) on any image; same postprocess as open_world.py
   .venv/bin/python scripts/coco_detect.py show test|cal OUT_DIR ID [ID ...]   SAM + memory detections drawn, from saved masks
 
 A proposal's label is its cheapest object keyframe; its score is the bits it saves over the cheapest background
 keyframe (log-likelihood ratio object vs background). Too costly under every object keyframe -> "unknown".
 """
 import json, os, sys
+import hashlib
 import numpy as np, torch
 from PIL import Image, ImageDraw, ImageOps
 
 sys.path.insert(0, os.path.dirname(__file__))
 import coco_feats as cf
+from memory_format import read_patches
 
 FEATS = cf.OUT
 BG = 80
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def load_memory(path=os.path.join(FEATS, "memory.bin")):
-    b = open(path, "rb").read()
-    assert b[:4] == b"KFM1", "not a keyframe memory file"
-    K, D = np.frombuffer(b, "<u4", 2, 4)
-    off, kfs = 12, []
-    for _ in range(K):
-        label, r = np.frombuffer(b, "<u4", 2, off); off += 8
-        s2, logdet, prior = np.frombuffer(b, "<f4", 3, off); off += 12
-        mu = np.frombuffer(b, "<f4", D, off); off += 4 * D
-        lam = np.frombuffer(b, "<f4", r, off); off += 4 * r
-        u = np.frombuffer(b, "<f4", r * D, off).reshape(r, D); off += 4 * r * D
-        kfs.append((int(label), s2, logdet, prior, mu, lam, u))
+def load_memory(path=os.path.join(FEATS, "memory.bin"), device=None, expected_hash=None):
+    dev = device or DEV
+    with open(path, "rb") as f:
+        data = f.read()
+    if expected_hash is not None and hashlib.sha256(data).hexdigest() != expected_hash:
+        raise ValueError(f"{path}: memory differs from the calibrated dictionary")
+    D, kfs = read_patches(data)
+    K = len(kfs)
     R = max(k[5].shape[0] for k in kfs)
     U = np.zeros((K, R, D), np.float32); L = np.ones((K, R), np.float32)
     for i, k in enumerate(kfs):
         U[i, : len(k[5])] = k[6]; L[i, : len(k[5])] = k[5]
-    t = lambda a: torch.tensor(np.asarray(a, np.float32), device=DEV)
+    t = lambda a: torch.tensor(np.asarray(a, np.float32), device=dev)
     m = dict(label=np.array([k[0] for k in kfs]), s2=t([k[1] for k in kfs]), logdet=t([k[2] for k in kfs]), prior=t([k[3] for k in kfs]),
              mu=t(np.stack([k[4] for k in kfs])), U=t(U), lam=t(L))
     m["mu2"] = (m["mu"] ** 2).sum(1)
     m["umu"] = torch.einsum("krd,kd->kr", m["U"], m["mu"])
-    m["obj"] = torch.tensor(m["label"] != BG, device=DEV)
+    m["obj"] = torch.tensor(m["label"] != BG, device=dev)
     return m
 
 
-def normalize(x):
-    x = torch.as_tensor(x, device=DEV, dtype=torch.float32)
+def restrict_memory(m, known):
+    """The memory without the keyframes of object classes not in `known` (background kept)."""
+    keep = np.isin(m["label"], list(known) + [BG])
+    k = torch.as_tensor(keep, device=m["mu"].device)
+    return {key: (v[keep] if isinstance(v, np.ndarray) else v[k]) for key, v in m.items()}
+
+
+def normalize(x, device=None):
+    """Feature preprocessing shared by training, eval and demo: rescale each row to RMS 1. Stays on a tensor's own device."""
+    x = torch.as_tensor(x, device=device or (x.device if torch.is_tensor(x) else DEV), dtype=torch.float32)
     return x / (x.norm(dim=1, keepdim=True).clamp_min(1e-6) / x.shape[1] ** 0.5)  # same as coco_read in Rust
 
 
@@ -65,7 +74,7 @@ def bits(m, X, chunk=2048):
     return torch.cat(out)
 
 
-INF = torch.tensor(float("inf"), device=DEV)
+INF = float("inf")  # python scalar: works with tensors on any device
 NC = BG  # object classes 0..79
 
 
@@ -79,11 +88,14 @@ def decide(m, B):
 def class_bits(m, X, chunk=2048):
     """(N x 80 bits under each object class's cheapest keyframe, N bits under the cheapest background keyframe),
     reduced chunk by chunk so N x K never sits in memory at once."""
-    lab = torch.as_tensor(np.asarray(m["label"]), device=DEV)
+    if not len(X):
+        return np.empty((0, NC), np.float32), np.empty(0, np.float32)
+    dev = m["mu"].device
+    lab = torch.as_tensor(np.asarray(m["label"]), device=dev)
     L, Bg = [], []
     for i in range(0, len(X), chunk):
         B = bits(m, X[i : i + chunk])
-        per = torch.full((len(B), NC), float("inf"), device=DEV)
+        per = torch.full((len(B), NC), float("inf"), device=dev)
         per.scatter_reduce_(1, lab[m["obj"]].expand(len(B), -1), B[:, m["obj"]], "amin")
         L.append(per.cpu()); Bg.append(B[:, ~m["obj"]].min(1).values.cpu())
     return torch.cat(L).numpy(), torch.cat(Bg).numpy()
@@ -91,8 +103,8 @@ def class_bits(m, X, chunk=2048):
 
 def label_bits(m, B, labels):
     """Bits of each row under the cheapest keyframe of its given label."""
-    lab = torch.as_tensor(np.asarray(m["label"]), device=DEV)
-    return torch.where(lab[None, :] == torch.as_tensor(np.asarray(labels), device=DEV)[:, None], B, INF).min(1).values
+    lab = torch.as_tensor(np.asarray(m["label"]), device=B.device)
+    return torch.where(lab[None, :] == torch.as_tensor(np.asarray(labels), device=B.device)[:, None], B, INF).min(1).values
 
 
 def bg_bits(m, B):
@@ -101,8 +113,20 @@ def bg_bits(m, B):
 
 @torch.no_grad()
 def embed_crops(model, img, boxes, batch=128):
-    return torch.cat([model(pixel_values=torch.from_numpy(np.stack([cf.crop(img, b) for b in boxes[i : i + batch]])).to(DEV, torch.float16)).pooler_output.float()
+    """Raw DINOv2 CLS features of each box's crop (N x D, float32), on the model's own device and dtype (cuda/fp16 by default)."""
+    p = next(model.parameters(), None)
+    dev, dt = (p.device, p.dtype) if p is not None else (DEV, torch.float16)
+    if not len(boxes):
+        return torch.zeros(0, 768, device=dev)
+    return torch.cat([model(pixel_values=torch.from_numpy(np.stack([cf.crop(img, b) for b in boxes[i : i + batch]])).to(dev, dt)).pooler_output.float()
                       for i in range(0, len(boxes), batch)])
+
+
+def load_dino(device=None):
+    """DINOv2 for crops: fp16 on cuda, fp32 on cpu (slow import and download live here, never at module import)."""
+    from transformers import AutoModel
+    dev = device or DEV
+    return AutoModel.from_pretrained(cf.MODEL, dtype=torch.float16 if str(dev).startswith("cuda") else torch.float32).to(dev).eval()
 
 
 def refine(m, model, img, boxes, labels, steps=(0.10, 0.05)):
@@ -149,10 +173,14 @@ def nms(boxes, scores, labels, iou_t=0.5, top=100):
 
 
 def read(name):
-    X = np.fromfile(os.path.join(FEATS, name + ".f32"), "<f4")
-    rows = np.loadtxt(os.path.join(FEATS, name + ".tsv"), delimiter="\t", ndmin=2)
-    assert X.size == len(rows) * 768, f"{name}: .f32 and .tsv disagree"
-    return X.reshape(len(rows), -1), rows
+    fpath = os.path.join(FEATS, name + ".f32")
+    X = np.memmap(fpath, "<f4", "c") if name.endswith("_sam") and os.path.getsize(fpath) else np.fromfile(fpath, "<f4")
+    path = os.path.join(FEATS, name + ".tsv")
+    cols = 8 if name.endswith("_sam") else 6
+    rows = np.loadtxt(path, delimiter="\t", ndmin=2) if os.path.getsize(path) else np.empty((0, cols))
+    if X.size != len(rows) * 768:
+        raise ValueError(f"{name}: .f32 and .tsv disagree")
+    return X.reshape(len(rows), 768), rows
 
 
 def is_cal(rows):
@@ -439,8 +467,121 @@ def sam_load(split):
 def containment(rec, idx, h, w):
     """C[a, b] = share of mask idx[a] inside mask idx[b] (COCO mask IoU with b marked crowd = intersection / area of a)."""
     from pycocotools import mask as mask_util
+    if not len(idx):  # no masks: pycocotools cannot take an empty list
+        return np.zeros((0, 0))
     R = [{"size": [h, w], "counts": rec["rle"][int(j)].encode()} for j in idx]
     return np.asarray(mask_util.iou(R, R, [1] * len(R))).reshape(len(R), len(R))
+
+
+# ---- open-world SAM pipeline, shared by scripts/open_world.py (eval) and open_world_infer (any image) ----
+# Fixed settings picked on calibration (`coco_detect.py sam cal`); the calibration artifact adds what is learned from
+# calibration images (t_nov, p, a_max, rank, K) and may override any of these.
+PIPE = dict(T=30.0, a=1.0, theta=0.8, rho=1.0, nms_iou=0.5, top=100, unk_iou=0.5, K=10, a_max=1.0, rank="sam")
+
+
+def score_proposals(m, Xn):
+    """(label, cheapest known-object bits, bits saved over background) of each proposal; Xn = normalize(raw features)."""
+    L, bb = class_bits(m, Xn)
+    lab = L.argmin(1)
+    bo = L[np.arange(len(L)), lab]
+    return lab, bo, bb - bo
+
+
+def open_world_image(boxes, sam_iou, area, frac, C, lab, bo, saved, cal):
+    """Postprocess one image's SAM proposals (the single implementation behind eval and demo).
+    boxes xywh, C = containment matrix, lab/bo/saved from score_proposals. Returns (lab with unknowns = -1, score,
+    known indices, unknown indices): known = not a part, per-class NMS, best `top`; unknown = novel (bo > t_nov), not a
+    part of a bigger mask, <= a_max of the image, class-agnostic NMS ranked by `rank`, best K."""
+    c = {**PIPE, **cal}
+    none = np.zeros(0, int)
+    if len(boxes) == 0:  # SAM found no mask
+        return np.zeros(0, int), np.zeros(0), none, none
+    import torchvision
+    unk = (bo > c["t_nov"]) & ~((C >= c["theta"]) & (area[None, :] > area[:, None])).any(1) & (frac <= c["a_max"])
+    score = sam_score(saved, sam_iou, c["T"], c["a"])
+    lab = np.where(unk, -1, lab)
+    key = {"sam": sam_iou, "novelty": bo - c["t_nov"], "area": area}[c["rank"]]
+    part = sam_parts(lab, saved, score, area, C, c["theta"], c["rho"])
+    xyxy = lambda i: torch.tensor(np.concatenate([boxes[i, :2], boxes[i, :2] + boxes[i, 2:]], 1), dtype=torch.float32)
+    k = np.flatnonzero(~part & (lab >= 0))
+    if len(k):
+        k = k[torchvision.ops.batched_nms(xyxy(k), torch.tensor(score[k], dtype=torch.float32), torch.tensor(lab[k]), c["nms_iou"]).numpy()[: c["top"]]]
+    u = np.flatnonzero(~part & (lab < 0))
+    if len(u):
+        u = u[torchvision.ops.nms(xyxy(u), torch.tensor(key[u], dtype=torch.float32), c["unk_iou"]).numpy()[: c["K"]]]
+    return lab, score, k, u
+
+
+def detect_image(rec, h, w, X, m, cal):
+    """Demo/eval-equivalent detection from one image's SAM record (sam_props.propose) and its RAW crop features X
+    (N x D, as embed_crops / the .f32 files give them). Returns a dict of per-proposal arrays plus known/unknown indices."""
+    n = len(rec["boxes"])
+    boxes = np.array(rec["boxes"], float).reshape(n, 4)
+    area = np.array(rec["area"], float)
+    if n == 0:
+        lab = bo = saved = np.zeros(0)
+    else:
+        lab, bo, saved = score_proposals(m, normalize(X, m["mu"].device))
+    C = containment(rec, np.arange(n), h, w)
+    lab, score, k, u = open_world_image(boxes, np.array(rec["score"], float), area, area / (h * w), C, lab, bo, saved, cal)
+    unknown_score = {"sam": np.asarray(rec["score"]), "novelty": bo - cal["t_nov"], "area": area}[cal["rank"]]
+    return dict(boxes=boxes, lab=lab, score=score, saved=saved, unknown_score=unknown_score, known=k, unknown=u)
+
+
+CAL_VERSION = 1
+
+
+def make_calibration(memory, known, t_nov, p, a_max, rank, K, **over):
+    """Explicit calibration artifact (JSON-able): which memory and known classes it was made for, the feature
+    preprocessing it assumes, and every threshold of the pipeline. Made from cached calibration images only."""
+    return {**PIPE, "version": CAL_VERSION, "split": "cal", "normalize": "rms", "memory": memory, "known": known,
+            "t_nov": float(t_nov), "p": p, "a_max": a_max, "rank": rank, "K": K, **over}
+
+
+def load_calibration(path):
+    with open(path) as f:
+        cal = json.load(f)
+    if cal.get("version") != CAL_VERSION or cal.get("normalize") != "rms":
+        raise ValueError(f"{path}: incompatible calibration artifact")
+    return cal
+
+
+def open_world_infer(path, out=None, cal="ow_calibration.json", mem=None, known=None, device=None, js=None, top=15, gen=None, model=None):
+    """Any image -> SAM masks -> DINOv2 crop features -> memory -> known + unknown detections, drawn to `out`
+    (default IMG.ow.jpg), optionally written as JSON to `js`. Known detections are drawn only where bits saved > 0.
+    cal / mem are file names inside the features dir unless they are paths; mem / known default to the artifact's."""
+    import sam_props
+    dev = device or DEV
+    cal = load_calibration(cal if os.path.exists(cal) else os.path.join(FEATS, cal))
+    mem = mem or cal["memory"]
+    known = known if known is not None else cal["known"]
+    if known != cal["known"] or mem != cal["memory"]:
+        raise ValueError("calibrate the selected memory and known classes before inference")
+    meta = json.load(open(os.path.join(FEATS, "meta.json"))); names = {int(k): v for k, v in meta["names"].items()}
+    m = load_memory(mem if os.path.exists(mem) else os.path.join(FEATS, mem), dev, cal.get("memory_sha256"))
+    m = restrict_memory(m, range(known))
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    rec = sam_props.propose(img, gen or sam_props.load_generator(dev))
+    X = embed_crops(model or load_dino(dev), img, rec["boxes"])
+    r = detect_image(rec, img.height, img.width, X, m, cal)
+    dets = [dict(kind="known", label=names[meta["cats"][int(r["lab"][j])]], box=[float(v) for v in r["boxes"][j]], score=float(r["score"][j]), bits_saved=float(r["saved"][j]))
+            for j in r["known"]]
+    unknown = [dict(kind="unknown", label="unknown", box=[float(v) for v in r["boxes"][j]], score=float(r["unknown_score"][j]), bits_saved=float(r["saved"][j])) for j in r["unknown"]]
+    visible = [d for d in dets if d["bits_saved"] > 0][:top] + unknown
+    dets += unknown
+    draw = ImageDraw.Draw(img)
+    for d in visible:
+        x, y, bw, bh = d["box"]
+        col = (255, 160, 0) if d["kind"] == "unknown" else (0, 200, 80)
+        draw.rectangle([x, y, x + bw, y + bh], outline=col, width=3)
+        draw.text((x + 3, y + 2), d["label"], fill=col)
+        print(f"{d['label']:<14} score {d['score']:.2f} saves {d['bits_saved']:6.0f} bits | box {x:.0f},{y:.0f},{bw:.0f},{bh:.0f}")
+    out = out or os.path.splitext(path)[0] + ".ow.jpg"
+    img.save(out)
+    if js:
+        json.dump(dets, open(js, "w"), indent=1)
+    print(f"{len(rec['boxes'])} SAM masks -> {len(dets)} detections, {len(visible)} drawn to {out}")
+    return dets
 
 
 def sam_eval(split, mem="memory.bin", known=NC, configs=((30.0, 1.0, 0.8, 0.0),)):
@@ -596,6 +737,12 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["show"]:
         # show test|cal OUT_DIR ID [ID ...]: SAM + memory detections drawn from saved masks and features
         sam_show(sys.argv[2], [int(v) for v in sys.argv[4:]], sys.argv[3])
+    elif sys.argv[1:2] == ["open"]:
+        # open IMG [OUT] [cal=ow_calibration.json mem=.. known=N device=cpu json=out.json]: best evaluated open-world pipeline
+        kw = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)
+        pos = [a for a in sys.argv[2:] if "=" not in a]
+        open_world_infer(pos[0], pos[1] if len(pos) > 1 else None, kw.get("cal", "ow_calibration.json"), kw.get("mem"),
+                         int(kw["known"]) if "known" in kw else None, kw.get("device"), kw.get("json"))
     elif sys.argv[1:2] == ["infer"]:
         infer(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     else:

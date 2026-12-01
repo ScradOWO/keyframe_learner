@@ -18,6 +18,9 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Rng(seed)
     }
+    pub(crate) fn state(&self) -> u64 {
+        self.0
+    }
     /// SplitMix64.
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);

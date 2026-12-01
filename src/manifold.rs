@@ -17,13 +17,18 @@
 //! - `coco`: DINOv2 box crops from scripts/coco_feats.py: closed set, 4-task forgetting, unknown AUROC, and
 //!   memory export for scripts/coco_detect.py.
 //! - `fly`: the same memory on the 8,192-unit fly code instead of pixels (anchor = firing probabilities).
+//! - `storage`: compact resumable checkpoint (KFC1) and a small bytes / accuracy / reconstruction experiment (storage.rs).
 
 use crate::data::{self, PIXELS, Sample};
 use crate::emnist;
 use crate::model::{Config, Model, Rng};
 use std::time::Instant;
 
+mod storage;
+mod tasks;
+
 const YOUNG: usize = 20;
+const RNG_SALT: u64 = 0x3A_F01D; // Mem's RNG starts at seed ^ RNG_SALT
 const LN2: f32 = std::f32::consts::LN_2;
 
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +51,8 @@ struct Kf {
     s2: f32,               // per-dim variance off the patch
     logdet: f32,           // sum ln lam + (d - r) ln s2, cached
     raw: Vec<Vec<f32>>,    // members not yet compressed
-    coef: Vec<Vec<f32>>,   // compressed P-frames: r numbers each, relative to (mu, u)
+    coef: Vec<Vec<f32>>,   // compressed P-frames: r numbers each, relative to (mu, u); may be fewer than cnt or dropped
+    cnt: usize,            // compressed members: the frozen count scoring uses, kept when coefficients are discarded
     gate: f32,             // spawn threshold in bits
     next_fit: usize,
     mu_sq: f32,            // |mu|^2 and u_k . mu, cached for the sparse (fly code) path
@@ -56,10 +62,10 @@ struct Kf {
 
 impl Kf {
     fn n(&self) -> usize {
-        self.raw.len() + self.coef.len()
+        self.raw.len() + self.cnt
     }
     fn new(x: &[f32], label: usize, s2: f32) -> Self {
-        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![], hash: vec![] };
+        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], cnt: 0, gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![], hash: vec![] };
         k.logdet = x.len() as f32 * s2.ln();
         k.cache();
         k
@@ -105,6 +111,7 @@ impl Kf {
         0.5 * (quad + res.max(0.0) / self.s2 + self.logdet) / LN2
     }
     fn points(&self) -> Vec<Vec<f32>> {
+        debug_assert!(self.cnt == 0, "frozen keyframes are never refit; their coefficients may be partial");
         let mut p: Vec<Vec<f32>> = self.coef.iter().map(|c| rebuild(&self.mu, &self.u, c)).collect();
         p.extend(self.raw.iter().cloned());
         p
@@ -147,7 +154,7 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
     }
     let del: Vec<Vec<f32>> = pts.iter().map(|p| p.iter().zip(&mu).map(|(a, b)| a - b).collect()).collect();
     let tot: f32 = del.iter().map(|v| dot(v, v)).sum::<f32>() / n as f32;
-    let r = r.min(n / 10); // ~10 members per direction, or the patch overfits and its gate rejects everything new
+    let r = r.min(n / 10).min(d.saturating_sub(1)); // keep residual dimensions and at least ~10 members per direction
     let mut q: Vec<Vec<f32>> = (0..r).map(|_| (0..d).map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5).collect()).collect();
     for _ in 0..12 {
         let mut y = vec![vec![0f32; d]; r];
@@ -176,7 +183,7 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
     let s2 = ((1.0 - b) * s2 + b * v).max(1e-4);
     lam.iter_mut().for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
     let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
-    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![], hash: vec![] };
+    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], cnt: 0, gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![], hash: vec![] };
     k.cache();
     if n >= YOUNG {
         let c: Vec<f32> = k.raw.iter().map(|p| k.bits(p)).collect();
@@ -225,8 +232,29 @@ fn split_patch(k: &Kf, cfg: Cfg, n_label: usize, rng: &mut Rng) -> Option<(Kf, K
     (total_bits(&x, cfg.q, n_label) + total_bits(&y, cfg.q, n_label) < total_bits(k, cfg.q, n_label)).then_some((x, y))
 }
 
+/// Reconstruction of compressed training episodes, as relative squared error |x - rebuilt|^2 / |x|^2 summed over
+/// episodes (paired with the keyframe they were compressed into): `anchor` = anchor only (all a compact memory can
+/// rebuild), `delta` = anchor + all r coefficients, `sel` = coefficients where retained, else the anchor fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rec {
+    pub n: u64,
+    pub kept: u64,
+    pub anchor: f64,
+    pub delta: f64,
+    pub sel: f64,
+}
+
+impl Rec {
+    fn add(&mut self, o: Rec) {
+        (self.n, self.kept) = (self.n + o.n, self.kept + o.kept);
+        (self.anchor, self.delta, self.sel) = (self.anchor + o.anchor, self.delta + o.delta, self.sel + o.sel);
+    }
+}
+
 /// One label's sleep: refit, greedy nearest-anchor merges while total bits drop, then compress P-frames.
-fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
+/// `retain` = Some(tau): keep a P-frame's coefficients only if they cut its reconstruction error over the anchor by
+/// at least tau (relative); None keeps all.
+fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64, retain: Option<f32>) -> (Vec<Kf>, usize, Rec) {
     let mut rng = Rng::new(seed);
     let label = kfs[0].label;
     let merged0 = kfs.len() - 1;
@@ -304,12 +332,23 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64) -> (Vec<Kf>, usize) {
             break;
         }
     }
+    let mut rec = Rec::default();
     for k in kfs.iter_mut() {
         let raw = std::mem::take(&mut k.raw);
-        let (mu, u) = (&k.mu, &k.u);
-        k.coef.extend(raw.iter().map(|p| u.iter().map(|u| u.iter().zip(p.iter().zip(mu)).map(|(u, (a, b))| u * (a - b)).sum()).collect::<Vec<f32>>()));
+        k.cnt += raw.len();
+        for p in &raw {
+            let c: Vec<f32> = k.u.iter().map(|u| u.iter().zip(p.iter().zip(&k.mu)).map(|(u, (a, b))| u * (a - b)).sum()).collect();
+            let nx = dot(p, p).max(1e-6) as f64;
+            let ea = d2(p, &k.mu) as f64 / nx;
+            let er = d2(p, &rebuild(&k.mu, &k.u, &c)) as f64 / nx;
+            let keep = retain.map_or(true, |t| ea - er >= t as f64 * ea);
+            rec.add(Rec { n: 1, kept: keep as u64, anchor: ea, delta: er, sel: if keep { er } else { ea } });
+            if keep {
+                k.coef.push(c);
+            }
+        }
     }
-    (kfs, merged)
+    (kfs, merged, rec)
 }
 
 struct Inp {
@@ -327,11 +366,19 @@ pub struct Mem {
     rng: Rng,
     pub sparse: bool, // inputs are binary fly codes: score over their ON units only
     fly: Model,       // expansion used only for the shortlist hash
+    seed: u64,
+    pub retain: Option<f32>,   // selective episodic retention at sleep (see sleep_label); None = keep every P-frame
+    pub rec: Rec,              // reconstruction of every compressed episode
 }
 
 impl Mem {
     pub fn new(cfg: Cfg, seed: u64) -> Self {
-        Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ 0x3A_F01D), sparse: false, fly: Model::new(Config::default(), PIXELS, seed) }
+        Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ RNG_SALT), sparse: false, fly: Model::new(Config::default(), PIXELS, seed), seed, retain: None, rec: Rec::default() }
+    }
+    /// Discard every compressed P-frame's coefficients. Scores, the KFM1 export and later learning do not change:
+    /// frozen keyframes keep their member count in `cnt` and are never refit.
+    pub fn drop_deltas(&mut self) {
+        self.kfs.iter_mut().for_each(|k| k.coef = vec![]);
     }
     /// Per-input values shared by every keyframe's score: ON units (sparse inputs) and |x|^2.
     fn on(&self, x: &[f32]) -> Inp {
@@ -380,6 +427,10 @@ impl Mem {
     /// Write the memory for Python inference: "KFM1", K, D, then per keyframe: label, r, s2, logdet,
     /// prior bits (-log2 share of its label), mu[D], lam[r], u[r][D]; all little-endian u32 / f32.
     pub fn export(&self, path: &str) -> std::io::Result<()> {
+        std::fs::write(path, self.export_bytes())
+    }
+    /// The KFM1 bytes `export` writes.
+    pub fn export_bytes(&self) -> Vec<u8> {
         let mut b: Vec<u8> = b"KFM1".to_vec();
         let d = self.kfs.first().map_or(0, |k| k.mu.len());
         b.extend((self.kfs.len() as u32).to_le_bytes());
@@ -392,13 +443,32 @@ impl Mem {
                 b.extend(v.to_le_bytes());
             }
         }
-        std::fs::write(path, b)
+        b
     }
     /// Prediction among keyframes whose label is below `n` (e.g. letters only, after digits were learned).
     pub fn predict_below(&self, x: &[f32], n: usize) -> usize {
         let h = self.on(x);
         (0..self.kfs.len()).filter(|&j| self.kfs[j].label < n).map(|j| (j, self.cost_h(j, x, &h))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(usize::MAX, |(j, _)| self.kfs[j].label)
     }
+    /// Optional classification-only admission rule. Reuse a mature frozen winner when it already predicts
+    /// the supplied label and its squared Mahalanobis distance is typical under the fitted Gaussian.
+    /// A skipped observation contributes neither an addressable episode nor a change to the patch prior.
+    pub fn learn_unless_covered(&mut self, x: &[f32], label: usize) -> bool {
+        if let Some((j, _)) = self.best(x) {
+            let k = &self.kfs[j];
+            if k.label == label && k.raw.is_empty() && k.cnt >= YOUNG {
+                let distance = 2.0 * LN2 * self.kbits(k, x, &self.on(x)) - k.logdet;
+                let d = x.len() as f32;
+                // Gaussian reference mean d, variance 2d. Real-feature coverage is measured empirically.
+                if distance <= d + self.cfg.z * (2.0 * d).sqrt() {
+                    return false;
+                }
+            }
+        }
+        self.learn(x, label);
+        true
+    }
+
     pub fn learn(&mut self, x: &[f32], label: usize) {
         if label >= self.per_label.len() {
             self.per_label.resize(label + 1, 0);
@@ -422,7 +492,8 @@ impl Mem {
                 self.pframes += 1;
                 if self.kfs[j].n() >= self.kfs[j].next_fit {
                     let k = self.kfs.swap_remove(j);
-                    let f = fit(k.label, k.points(), self.cfg.r, self.cfg.z, self.cfg.shrink, &mut self.rng);
+                    let pts = k.points();
+                    let f = fit(k.label, pts, self.cfg.r, self.cfg.z, self.cfg.shrink, &mut self.rng);
                     self.kfs.push(f);
                 }
                 return;
@@ -443,11 +514,13 @@ impl Mem {
             groups.entry(k.label).or_default().push(k);
         }
         let jobs: Vec<(Vec<Kf>, u64)> = groups.into_values().map(|g| (g, self.rng.next())).collect();
-        let done: Vec<(Vec<Kf>, usize)> = std::thread::scope(|sc| {
-            let hs: Vec<_> = jobs.into_iter().map(|(g, seed)| sc.spawn(move || sleep_label(g, cfg, seed))).collect();
+        let retain = self.retain;
+        let done: Vec<(Vec<Kf>, usize, Rec)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = jobs.into_iter().map(|(g, seed)| sc.spawn(move || sleep_label(g, cfg, seed, retain))).collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         let merged = done.iter().map(|d| d.1).sum();
+        done.iter().for_each(|d| self.rec.add(d.2));
         self.kfs = done.into_iter().flat_map(|d| d.0).chain(frozen).collect();
         (merged, self.kfs.len())
     }
@@ -633,29 +706,49 @@ fn d2(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
 }
 
-const COCO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/datasets/coco/feats/");
+/// Feature folder written by scripts/coco_feats.py. KF_FEATS points it at another dataset in the same layout
+/// (the VOC pilot: scripts/voc_to_coco.py).
+fn feats_dir() -> String {
+    std::env::var("KF_FEATS").map(|d| format!("{}/", d.trim_end_matches('/'))).unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/datasets/coco/feats/").into())
+}
 const BG: usize = 80;
 
 /// Rows of a feature file written by scripts/coco_feats.py, L2-normalized and scaled by sqrt(D)
 /// (unit-variance-ish dims, so the s2 floor of 1e-4 stays far below real residuals).
 fn coco_read(name: &str) -> Vec<Sample> {
-    let raw = std::fs::read(format!("{COCO}{name}.f32")).unwrap_or_else(|e| panic!("{name}.f32: {e} (run scripts/coco_feats.py)"));
-    let tsv = std::fs::read_to_string(format!("{COCO}{name}.tsv")).unwrap();
-    let rows: Vec<&str> = tsv.lines().collect();
+    let rows = read_split(&feats_dir(), name).unwrap_or_else(|e| panic!("{e} (run scripts/coco_feats.py)"));
     assert!(!rows.is_empty(), "{name}: no rows");
+    rows
+}
+
+/// coco_read for any directory (trailing '/' optional). A zero-byte .f32/.tsv pair is a valid empty split.
+fn read_split(dir: &str, name: &str) -> Result<Vec<Sample>, String> {
+    let dir = format!("{}/", dir.trim_end_matches('/'));
+    let raw = std::fs::read(format!("{dir}{name}.f32")).map_err(|e| format!("{dir}{name}.f32: {e}"))?;
+    let tsv = std::fs::read_to_string(format!("{dir}{name}.tsv")).map_err(|e| format!("{dir}{name}.tsv: {e}"))?;
+    let rows: Vec<&str> = tsv.lines().collect();
+    if rows.is_empty() {
+        return if raw.is_empty() { Ok(vec![]) } else { Err(format!("{name}: .f32 has data but .tsv has no rows")) };
+    }
     let d = raw.len() / 4 / rows.len();
-    assert_eq!(raw.len(), rows.len() * d * 4, "{name}: .f32 size does not match .tsv rows");
+    if d == 0 || raw.len() != rows.len() * d * 4 {
+        return Err(format!("{name}: .f32 size does not match .tsv rows"));
+    }
     rows.iter()
         .enumerate()
         .map(|(i, r)| {
             let mut px: Vec<f32> = raw[i * d * 4..(i + 1) * d * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-            assert!(px.iter().all(|v| v.is_finite()), "{name}: row {i} is not finite");
+            if !px.iter().all(|v| v.is_finite()) {
+                return Err(format!("{name}: row {i} is not finite"));
+            }
             let n = dot(&px, &px).sqrt().max(1e-6) / (d as f32).sqrt();
             px.iter_mut().for_each(|v| *v /= n);
             let f: Vec<&str> = r.split('\t').collect();
-            let label: i64 = f[5].parse().unwrap();
-            assert!(label >= 0, "{name}: unlabelled rows (proposals) are not training data");
-            Sample { px, label: label as usize, group: f[0].to_string() }
+            let label: i64 = f.get(5).and_then(|l| l.parse().ok()).ok_or_else(|| format!("{name}: row {i} has no integer label"))?;
+            if label < 0 {
+                return Err(format!("{name}: unlabelled rows (proposals) are not training data"));
+            }
+            Ok(Sample { px, label: label as usize, group: f[0].to_string() })
         })
         .collect()
 }
@@ -712,6 +805,7 @@ fn coco_learn_each(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64, 
 /// then export the memory for scripts/coco_detect.py.
 fn coco_main(args: &[String]) {
     let t = Instant::now();
+    let dir = feats_dir();
     let kv = |k: &str, d: f32| args.iter().find_map(|a| a.strip_prefix(&format!("{k}="))).map_or(d, |v| v.parse().expect("bad number"));
     let mut cfg = Cfg { r: kv("r", 16.0) as usize, z: kv("z", 3.0), q: kv("q", 4.0), one: false, fast: true, par: true, short: 0, shrink: kv("shrink", 300.0) };
     // train images with id % 10 == 1 are the calibration / validation split: never learned (coco_feats.py);
@@ -745,7 +839,7 @@ fn coco_main(args: &[String]) {
         t
     };
     let d = train[0].px.len();
-    println!("COCO val2017 boxes, DINOv2 {d}-d | train {} | test {} | {cfg:?} | loaded {:.1}s", train.len(), test.len(), t.elapsed().as_secs_f32());
+    println!("boxes from {dir}, DINOv2 {d}-d | train {} | test {} | {cfg:?} | loaded {:.1}s", train.len(), test.len(), t.elapsed().as_secs_f32());
     let objs: Vec<&Sample> = test.iter().filter(|s| s.label != BG).collect();
     let bgs: Vec<&Sample> = test.iter().filter(|s| s.label == BG).collect();
     let score = |pred: &(dyn Fn(&[f32]) -> usize + Sync), xs: &[&Sample]| 100.0 * par_map(xs, |s| (pred(&s.px) == s.label) as usize).iter().sum::<usize>() as f32 / xs.len() as f32;
@@ -755,7 +849,7 @@ fn coco_main(args: &[String]) {
         // (background in task 1) and is exported after each task
         let tasks: Vec<Vec<usize>> = (0..4).map(|i| (i * 20..(i + 1) * 20).chain((i == 0).then_some(BG)).collect()).collect();
         coco_learn_each(cfg, &train, &tasks, 1, |i, m| {
-            let path = format!("{COCO}memory_inc{}.bin", i + 1);
+            let path = format!("{dir}memory_inc{}.bin", i + 1);
             m.export(&path).expect("export");
             println!("task {}: {} keyframes -> {path} | {:.0}s", i + 1, m.keyframes(), t.elapsed().as_secs_f32());
         });
@@ -854,11 +948,11 @@ fn coco_main(args: &[String]) {
     let n_unk = unknown.iter().map(|s| s.label).collect::<std::collections::BTreeSet<_>>().len();
     println!("\n3. unknown objects ({n_unk} unseen classes in this split) vs known (20): AUROC, higher = better");
     println!("  manifold keyframes, min bits   {:.3}", auroc(&mb(&unknown), &mb(&known)));
-    m.export(&format!("{COCO}memory_t1.bin")).expect("export"); // for open-world detection (coco_detect.py sam ... known=20)
+    m.export(&format!("{dir}memory_t1.bin")).expect("export"); // for open-world detection (coco_detect.py sam ... known=20)
     println!("  1-NN distance                  {:.3}", auroc(&nd(&unknown), &nd(&known)));
 
     // 4. export the full memory for detection
-    let path = format!("{COCO}memory.bin");
+    let path = format!("{dir}memory.bin");
     joint.export(&path).expect("export");
     println!("\n4. exported {} keyframes to {path} | total {:.0}s", joint.keyframes(), t.elapsed().as_secs_f32());
 }
@@ -866,6 +960,12 @@ fn coco_main(args: &[String]) {
 pub fn main(args: &[String]) {
     if args.first().is_some_and(|a| a == "coco") {
         return coco_main(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "owod") {
+        return tasks::main(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "storage") {
+        return storage::main(&args[1..]);
     }
     let kv = |k: &str, d: f32| args.iter().find_map(|a| a.strip_prefix(&format!("{k}="))).map_or(d, |v| v.parse().expect("bad number"));
     if args.first().is_some_and(|a| a == "val") {
