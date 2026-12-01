@@ -216,3 +216,23 @@ fn version_one_state_files_still_load_without_statistics() {
     let q = queries(&task(&[0, 1], 20, 2, 15).rows);
     assert_eq!(old.score(&q, 2), m.score(&q, 2), "statistics must not change the scores");
 }
+
+#[test]
+fn pseudo_examples_come_from_the_keyframes_and_are_classified_as_their_class() {
+    let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 16);
+    m.learn_task(&task(&[0, 1, 2], 300, 2, 16)).unwrap();
+    let rows = m.sample(100, 3);
+    assert_eq!(rows, m.sample(100, 3), "sampling must be deterministic for a seed");
+    for l in 0..3 {
+        let n = rows.iter().filter(|(c, _)| *c == l).count();
+        assert!((90..=110).contains(&n), "class {l} got {n} rows");
+    }
+    // the memory labels its own pseudo-examples as their class
+    let s = m.score(&queries(&rows), 2);
+    let ok = s.chunks(N_CLASSES).zip(&rows).filter(|(row, (l, _))| (0..N_CLASSES).max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap() == *l).count();
+    assert!(ok as f32 / rows.len() as f32 > 0.9);
+    // the deltas play no part
+    let mut light = Mem::from_state_bytes(&m.state_bytes().unwrap()).unwrap();
+    light.kfs.iter_mut().for_each(|k| k.coef.clear());
+    assert_eq!(light.sample(100, 3), rows);
+}

@@ -47,6 +47,12 @@ impl Rng {
     pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
+    /// Standard normal draw (Box-Muller).
+    pub fn normal(&mut self) -> f32 {
+        let u1 = ((self.next() >> 11) as f64 + 0.5) / (1u64 << 53) as f64;
+        let u2 = (self.next() >> 11) as f64 / (1u64 << 53) as f64;
+        ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()) as f32
+    }
 }
 
 /// How keyframes are created during learning.
@@ -666,6 +672,40 @@ impl Mem {
             }
         });
         (out, zout)
+    }
+
+    /// Pseudo-examples drawn from the keyframes' own probabilistic-PCA models: `per_class` rows for every class that has
+    /// keyframes, shared among its keyframes by their member counts (at least one each). Each row is the anchor plus a
+    /// normal draw along every direction (variance lam) and off the patch (variance s2). Reads only the keyframes, so a
+    /// memory whose deltas were dropped samples the same rows. Deterministic for a seed.
+    pub fn sample(&self, per_class: usize, seed: u64) -> Vec<(usize, Vec<f32>)> {
+        let mut rng = Rng::new(seed);
+        let mut out = vec![];
+        let mut labels: Vec<usize> = self.kfs.iter().map(|k| k.label).collect();
+        labels.sort();
+        labels.dedup();
+        for l in labels {
+            let ks: Vec<&Kf> = self.kfs.iter().filter(|k| k.label == l).collect();
+            let total: usize = ks.iter().map(|k| k.n().max(1)).sum();
+            for k in ks {
+                let n = ((per_class * k.n().max(1)) as f64 / total as f64).round().max(1.0) as usize;
+                for _ in 0..n {
+                    // off-patch noise, with its part along the directions removed, then the directions' own draws
+                    let mut x: Vec<f32> = (0..k.mu.len()).map(|_| rng.normal() * k.s2.sqrt()).collect();
+                    for u in &k.u {
+                        let c = dot(u, &x);
+                        x.iter_mut().zip(u).for_each(|(a, b)| *a -= c * b);
+                    }
+                    for (u, lam) in k.u.iter().zip(&k.lam) {
+                        let c = rng.normal() * lam.sqrt();
+                        x.iter_mut().zip(u).for_each(|(a, b)| *a += c * b);
+                    }
+                    x.iter_mut().zip(&k.mu).for_each(|(a, b)| *a += b);
+                    out.push((l, x));
+                }
+            }
+        }
+        out
     }
 
     /// Stored-number counts: (keyframes, total directions, compressed members' coefficient count).

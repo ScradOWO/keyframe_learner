@@ -88,7 +88,9 @@ def method_factories(names, replay_mb, lr, wd, epochs, seed, device, kf=None):
         elif n == "keyframe":
             out.append(lambda tag="": KF.KeyframeMemory(kf["space"], os.path.join(kf["workdir"], "main" + tag), r=kf["r"],
                                                        growth=kf["growth"], q=kf["q"], pool=kf["pool"], seed=seed,
-                                                       null=kf.get("null", False)))
+                                                       null=kf.get("null", False),
+
+                                                       bias=kf.get("bias", False)))
         else:
             sys.exit(f"unknown method {n}; choose from {ALL_METHODS + ['keyframe']}")
     return out
@@ -148,6 +150,9 @@ def main():
     ap.add_argument("--kf-growth", default="dl", choices=("dl", "one", "gate"), help="keyframe memory: how keyframes are created")
     ap.add_argument("--kf-q", type=float, default=16.0, help="keyframe memory: bits per stored number in description length")
     ap.add_argument("--kf-pool", type=int, default=40, help="keyframe memory: pool size that triggers the description-length test")
+    ap.add_argument("--kf-bias", nargs="?", const="pseudo", default=None, choices=("pseudo", "cal"),
+                    help="keyframe memory: per-class offsets refit after each task, on pseudo-examples drawn from the "
+                    "keyframes (pseudo, the default when the flag has no value) or on calibration boxes of seen classes (cal)")
     ap.add_argument("--kf-space-rows", type=int, default=200000, help="proposal rows sampled to fit the object space")
     ap.add_argument("--name", default="baselines")
     a = ap.parse_args()
@@ -215,7 +220,8 @@ def main():
                  s2_off=space["s2_off"], d_off=space["d_off"])
         rule_list = R.ALL_RULES if a.rules == "all" else (a.rules.split(",") if a.rules else [])
         kf = {"space": space, "workdir": kf_dir, "r": a.kf_r, "growth": a.kf_growth, "q": a.kf_q, "pool": a.kf_pool,
-              "null": any(r.startswith("null:") for r in rule_list)}
+              "null": any(r.startswith("null:") for r in rule_list),
+              "bias": a.kf_bias or False}
         log.info(f"object space K={a.kf_K} fit on {space['fit_rows']} of {int(rows_ok.sum())} task-1 training proposals in "
                  f"{time.time() - t1:.0f}s (dropped variance per dim {space['s2_off']:.4f})")
 
@@ -361,6 +367,8 @@ def main():
                     if getattr(m, "info", None):
                         row["kf_pool_accepted"] = m.info["pool_accepted"]
                         row["kf_splits"], row["kf_first"] = m.info["splits"], m.info["first"]
+                    if getattr(m, "bias_info", None):
+                        row.update({f"kf_{k}": v for k, v in m.bias_info.items()})
                     rows.append(row)
                     per_class += [{"method": m.name, "task": t + 1, "threshold_rule": th["rule"], "obj_alpha": row["obj_alpha"],
                                    "class": c, "ap50": v} for c, v in res["per_class_ap50"].items()]

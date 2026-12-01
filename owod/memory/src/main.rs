@@ -100,6 +100,25 @@ fn score(a: &HashMap<String, String>) {
     }
 }
 
+/// Write pseudo-examples drawn from a saved memory's keyframes as a TSK1 file (labels plus K numbers per row).
+fn sample(a: &HashMap<String, String>) {
+    let m = Mem::from_state_bytes(&read(need(a, "state"))).unwrap_or_else(|e| die(&e.to_string()));
+    let rows = m.sample(get(a, "per-class", 200usize), get(a, "seed", 1u64));
+    let mut allowed: Vec<u32> = rows.iter().map(|(l, _)| *l as u32).collect();
+    allowed.sort();
+    allowed.dedup();
+    let mut b = b"TSK1".to_vec();
+    b.extend((rows.len() as u64).to_le_bytes());
+    b.extend((m.cfg.k as u32).to_le_bytes());
+    b.extend((allowed.len() as u32).to_le_bytes());
+    allowed.iter().for_each(|v| b.extend(v.to_le_bytes()));
+    for (l, x) in &rows {
+        b.extend((*l as u32).to_le_bytes());
+        x.iter().for_each(|v| b.extend(v.to_le_bytes()));
+    }
+    write(need(a, "out"), &b);
+}
+
 /// Print a saved memory's size as JSON.
 fn info(a: &HashMap<String, String>) {
     let m = Mem::from_state_bytes(&read(need(a, "state"))).unwrap_or_else(|e| die(&e.to_string()));
@@ -109,7 +128,7 @@ fn info(a: &HashMap<String, String>) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = args.first() else { die("usage: kfmem step|score|info --name value ...") };
+    let Some(cmd) = args.first() else { die("usage: kfmem step|score|info|sample --name value ...") };
     let mut a = HashMap::new();
     let mut it = args[1..].iter();
     while let Some(k) = it.next() {
@@ -121,6 +140,7 @@ fn main() {
         "step" => step(&a),
         "score" => score(&a),
         "info" => info(&a),
-        _ => die("usage: kfmem step|score|info --name value ..."),
+        "sample" => sample(&a),
+        _ => die("usage: kfmem step|score|info|sample --name value ..."),
     }
 }
