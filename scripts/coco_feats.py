@@ -18,6 +18,8 @@ Selective search is seeded per image, so every run gives the same boxes.
 
 Run: [COCO_SPLITS=train,test] [COCO_KINDS=gt,bg,...] .venv/bin/python scripts/coco_feats.py [max_images_per_split]
 (COCO_KINDS rewrites only those files; the others are left as they are.)
+M-OWODB: KF_DATA=<scripts/owod.py output>. Its JSON has an "owod" block; train images then keep only that task's
+visible classes before any crop (gt, bg, pos, hneg, part) is chosen, so hidden objects can only ever be background.
 """
 import ctypes, json, os, random, sys, time
 from multiprocessing import Pool
@@ -25,7 +27,8 @@ import numpy as np, torch, cv2
 from PIL import Image, ImageOps
 from transformers import AutoModel
 
-ROOT = os.path.join(os.path.dirname(__file__), "..", "datasets", "coco")
+# KF_DATA: another dataset in the same layout (annotations/instances_val2017.json + val2017/), e.g. scripts/voc_to_coco.py
+ROOT = os.environ.get("KF_DATA", os.path.join(os.path.dirname(__file__), "..", "datasets", "coco"))
 OUT = os.environ.get("COCO_FEATS_OUT", os.path.join(ROOT, "feats"))
 MODEL = "facebook/dinov2-base"
 MIN_AREA, BG_PER_IMAGE, PROPS_PER_IMAGE, POS_PER_IMAGE, HNEG_PER_IMAGE, PART_PER_IMAGE = 32 * 32, 6, 1000, 8, 12, 12
@@ -56,6 +59,14 @@ def is_background(box, anns):
     """IoU < 0.3 with every annotation (crowd included), no annotation more than half inside the box, and not
     mostly inside a crowd region (a box on one person of a crowd is not background)."""
     return all(iou(box, a["bbox"]) < 0.3 and inside(box, a["bbox"]) <= 0.5 for a in anns) and not in_crowd(box, anns)
+
+
+def visible(anns, split, owod):
+    """Annotations a training image may use: all of them, unless the data is M-OWODB (scripts/owod.py writes the
+    "owod" block; it already drops hidden objects, this keeps a full-annotation JSON from leaking them). Test keeps all."""
+    if owod is None or split == "test":
+        return anns
+    return [a for a in anns if a["category_id"] in owod["visible_train_ids"]]
 
 
 def crop_u8(img, box, side=224, ctx=0.1):
@@ -165,13 +176,15 @@ def main():
         by_img.setdefault(a["image_id"], []).append(a)
     images = sorted(ann["images"], key=lambda im: im["id"])
 
-    model = AutoModel.from_pretrained(MODEL, dtype=torch.float16).to("cuda").eval()
-    mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1)
-    std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    model = AutoModel.from_pretrained(MODEL, dtype=dtype).to(device).eval()
+    mean = torch.tensor(MEAN, device=device).view(1, 3, 1, 1)
+    std = torch.tensor(STD, device=device).view(1, 3, 1, 1)
 
     @torch.no_grad()
     def embed(u8):
-        x = torch.from_numpy(u8).to("cuda").permute(0, 3, 1, 2).float().div_(255).sub_(mean).div_(std).half()
+        x = torch.from_numpy(u8).to(device).permute(0, 3, 1, 2).float().div_(255).sub_(mean).div_(std).to(dtype)
         return model(pixel_values=x).pooler_output.float().cpu().numpy()  # CLS token after layernorm
 
     for split in os.environ.get("COCO_SPLITS", "train,test").split(","):
@@ -181,8 +194,8 @@ def main():
         kinds = tuple(k for k in kinds if want is None or k in want.split(","))
         out = {k: Writer(f"{split}_{k}") for k in kinds}
         t0, done = time.time(), 0
-        tasks = [(im, by_img.get(im["id"], []), split, cat_idx, kinds) for im in imgs]
-        with Pool(min(16, os.cpu_count())) as pool:
+        tasks = [(im, visible(by_img.get(im["id"], []), split, ann.get("owod")), split, cat_idx, kinds) for im in imgs]
+        with Pool(max(1, min(16, len(tasks), os.cpu_count() or 1))) as pool:
             for s in range(0, len(tasks), 32):  # bounded slices keep the crop queue in RAM small
                 for iid, items, crops in pool.imap(image_job, tasks[s : s + 32]):
                     feats = np.concatenate([embed(crops[i : i + 256]) for i in range(0, len(crops), 256)]) if len(crops) else np.zeros((0, 768), np.float32)

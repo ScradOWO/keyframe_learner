@@ -300,7 +300,7 @@ cargo run --release -- manifold coco inc      # memory_inc1..4.bin for the CIL t
 .venv/bin/python scripts/proposal_recall.py           # proposal recall on train images
 .venv/bin/python scripts/coco_detect.py eval          # selective-search detection + oracle rows
 .venv/bin/python scripts/coco_detect.py sam cal       # grid SAM score settings
-.venv/bin/python scripts/coco_detect.py sam test      # SAM detection with the picked settings
+.venv/bin/python scripts/coco_detect.py sam test rho=1  # COCO calibration pick, T=30, a=1, theta=0.8
 .venv/bin/python scripts/cil_baselines.py             # class-incremental table
 .venv/bin/python scripts/open_world.py                # unknown rule: dev tuning, then test
 .venv/bin/python scripts/coco_detect.py show test docs/coco 285 785 1000 3845 22705 54605
