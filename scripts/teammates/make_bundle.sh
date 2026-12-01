@@ -26,8 +26,9 @@ for n in ${NAMES//,/ }; do
     stage=$(mktemp -d)
     k=$stage/keyframe
     mkdir -p "$k/code" "$k/data/index/queues" "$k/cache/q3_coco"
-    rsync -a --exclude keyframe_learner --exclude .git --exclude results --exclude docs --exclude CLAUDE.md \
-          --exclude handoff --exclude tests --exclude __pycache__ --exclude .DS_Store ./ "$k/code/"
+    # only the study folders: the repo root also holds datasets/, fonts/ and build output
+    rsync -a --exclude target --exclude __pycache__ --exclude .DS_Store \
+          baselines eval experiments memory pipeline scripts "$k/code/"
     scp -q "explorer:$TMP/$n/shards.txt" "explorer:$TMP/$n/images.txt" "$k/"
     scp -q "explorer:$TMP/$n/images.jsonl" "$k/data/index/"
     scp -q "explorer:$R/data/index/queues/q3_coco.txt" "$k/data/index/queues/"

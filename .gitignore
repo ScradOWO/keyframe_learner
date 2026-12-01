@@ -7,3 +7,13 @@
 /.claude
 /.venv
 __pycache__/
+# Open-world detection study (was owod/.gitignore). Data, masks, features and results are never committed (see CLAUDE.md).
+/results/
+/data/
+/cache/
+/handoff/
+*.f16
+*.f32
+*.npz
+/memory/target/
+.DS_Store

@@ -1,7 +1,9 @@
 # Runbook: pipeline on Explorer
 
-All paths are on scratch: `KF_ROOT=/scratch/basak.r/keyframe`. Code is synced there with
-`rsync -az --exclude keyframe_learner --exclude .git --exclude results --exclude docs --exclude CLAUDE.md --exclude target ./ explorer:/scratch/basak.r/keyframe/code/`.
+All paths are on scratch: `KF_ROOT=/scratch/basak.r/keyframe`. The study folders sit at the root of the keyframe_learner
+repo (they were in `owod/` until 2026-11-30). From the repo root, sync only those folders there with
+`rsync -az --exclude target --exclude __pycache__ --exclude .DS_Store baselines eval experiments memory pipeline scripts tests explorer:/scratch/basak.r/keyframe/code/`.
+Never sync `./` from the repo root: it would upload `datasets/`, `fonts/` and the Rust build folders.
 Docs stay off the cluster; jobs only need the code.
 Login-node processes get killed when they use much memory, so anything heavier than `curl` runs as a SLURM job.
 
