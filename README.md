@@ -2,6 +2,27 @@
 
 A self-growing learner whose memory works like a video codec. Concepts are stored as keyframes and experiences as deltas against them. It grows on surprise, consolidates in sleep, and grades itself in bits.
 
+The [memory storage and open-world detection study](docs/memory-study.md) gives measured checkpoint sizes, episode reconstruction and retrieval results, detector pilots, and commands to reproduce them.
+
+## CS 7170 project: open-world keyframe detection
+
+The repo is also the team's CS 7170 Advanced Perception final project (Atharva Keskar, Romit Basak, Darshan Kedari): the keyframe memory as the recognition part of an open-world object detector, on M-OWODB. Where we stand and what is left: [PROGRESS.md](PROGRESS.md). Scope and rules: [CLAUDE.md](CLAUDE.md) and `proposal.docx`.
+
+The study code was in `owod/` until 2026-11-30 and now sits at the root:
+
+| folder | what |
+|---|---|
+| `pipeline/` | SAM ViT-B proposals and DINOv2 ViT-B/14 features into one shared, sharded cache ([docs/cache_format.md](docs/cache_format.md)) |
+| `memory/` | Rust keyframe memory for the benchmark, binary `kfmem` ([docs/memory.md](docs/memory.md)), adapted from `src/manifold.rs` |
+| `baselines/` | NCM, streaming LDA, 1-NN, linear heads, objectness ranking, the shared detection rule ([docs/baselines.md](docs/baselines.md)) |
+| `eval/` | ORE's evaluator wrapped (known mAP, U-Recall, A-OSE, WI), byte counting, M-OWODB split files, published numbers ([docs/eval_protocol.md](docs/eval_protocol.md)) |
+| `experiments/` | config picking and summary tables |
+| `scripts/slurm/`, `scripts/teammates/` | Explorer cluster jobs and teammate extraction bundles ([docs/runbook.md](docs/runbook.md)) |
+| `tests/` | Python tests: `.venv/bin/python -m unittest discover -s tests` (Rust: `cd memory && cargo test --release`) |
+| `scripts/*.py`, `src/manifold.rs` | the earlier single-machine pilots on COCO val2017 and VOC 2007 ([COCO.md](COCO.md), [docs/memory-study.md](docs/memory-study.md)) |
+
+Sync only the study folders to the cluster, never `./` from the root (see the runbook).
+
 ## Status at a glance (2026-11-06)
 
 All numbers are exam or verdict results from settings fixed in advance, on unseen data or never-seen seeds. Negative results are kept. Details per stage are below.
@@ -18,6 +39,8 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
 | Concepts across scripts and languages | never-shown pairings (७ → "seven") 82% vs 10% chance, via transitive co-occurrence | per-form names given; few Devanagari fonts |
 | New physics, found alone (L8 momentum world) | learns "a pushed block slides until something stops it" from its own observations: 86-88% of held-out slides predicted (L4: 0%); planning with it 84-85% vs unchanged L4 model 79-81% vs greedy 77-78% (paired wins) | the "no harm in the old world" check failed by 0.1 point (-2.1 vs a 2-point limit); two momentum-only planner settings were needed on dev |
 | COCO open-world detection ([COCO.md](COCO.md)) | 4-task class-incremental: 73.9 on task-1 objects after T4 with 5.16 MB (SLDA 63.3, replay 43-45, joint 79.6); SAM + memory AP50 19.8; U-recall 25.7% | COCO val2017 only, one seed, own task split; objectness caps known AP; A-OSE high |
+| VOC 2007 pilot ([docs/memory-study.md](docs/memory-study.md)) | crops 20-way: memory 81.3 at 5.7 MB vs linear 85.3, SLDA 81.4, 1-NN 79.3 (177 MB); SAM detection AP50 20.7, 28.7 with an objectness ranker | first 1,000 test images, one seed |
+| M-OWODB task 1 ([PROGRESS.md](PROGRESS.md)) | baselines with objectness ranking: known mAP50 12.1-13.9 (3.9-5.7 without) | baselines only so far; memory not yet run on the benchmark; 2,000 test images, one seed |
 | Things overturned by later tests | L5's first "win" (goal-selection bias) | caught by the fair re-test |
 
 ## Data
@@ -30,6 +53,8 @@ All numbers are exam or verdict results from settings fixed in advance, on unsee
   - Speech Commands v2: `http://download.tensorflow.org/data/speech_commands_v0.02.tar.gz` (2.4 GB) into `datasets/speech_commands/`.
   - ARC-AGI: `https://github.com/fchollet/ARC-AGI/archive/refs/heads/master.zip` into `datasets/arc/`.
   - COCO val2017: `http://images.cocodataset.org/zips/val2017.zip` and `http://images.cocodataset.org/annotations/annotations_trainval2017.zip` into `datasets/coco/` (see [COCO.md](COCO.md)).
+  - PASCAL VOC 2007 (local pilot): `VOCtrainval_06-Nov-2007.tar` and `VOCtest_06-Nov-2007.tar` (pjreddie.com mirror) into `datasets/voc/`, then `python3 scripts/voc_to_coco.py`.
+  - Full M-OWODB data lives on Explorer under `$KF_ROOT/data/` ([docs/runbook.md](docs/runbook.md)).
 
 ## Run
 
