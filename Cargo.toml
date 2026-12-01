@@ -3,10 +3,14 @@ name = "keyframe"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["cuda"]
+cuda = ["candle-core/cuda", "candle-nn/cuda"]
+
 [dependencies]
 ab_glyph = "0.2.32"
-candle-core = { version = "0.11.1", features = ["cuda"] }
-candle-nn = { version = "0.11.1", features = ["cuda"] }
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
 
 [profile.release]
 debug = false
