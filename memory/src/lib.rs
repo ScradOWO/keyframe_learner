@@ -2,7 +2,7 @@
 //!
 //! Authors: Atharva Keskar, Romit Basak, Darshan Kedari. Date: 2026-11-29. CS 7170 Advanced Perception.
 //!
-//! Adapted from Atharva's `keyframe_learner/src/manifold.rs`, which stays unchanged as the reference. The pieces kept from
+//! Adapted from Atharva's `src/manifold.rs` at the repository root, which stays unchanged as the reference. The pieces kept from
 //! it are the keyframe (`Kf`: anchor plus up to r principal directions, scored by its probabilistic-PCA code length), the
 //! fit with Ledoit-Wolf-style shrinkage, and sleep (fold small keyframes, split and merge while total bits drop, compress
 //! members to r coefficients, freeze). What changed for this project (see docs/memory.md):
@@ -27,7 +27,7 @@ pub const YOUNG: usize = 20;
 pub const N_CLASSES: usize = 80;
 const LN2: f32 = std::f32::consts::LN_2;
 
-/// SplitMix64, the same generator as `keyframe_learner/src/model.rs`.
+/// SplitMix64, the same generator as `src/model.rs` at the repository root.
 #[derive(Clone, Debug)]
 pub struct Rng(pub u64);
 
@@ -46,6 +46,12 @@ impl Rng {
     /// Uniform integer in 0..n.
     pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
+    }
+    /// Standard normal draw (Box-Muller).
+    pub fn normal(&mut self) -> f32 {
+        let u1 = ((self.next() >> 11) as f64 + 0.5) / (1u64 << 53) as f64;
+        let u2 = (self.next() >> 11) as f64 / (1u64 << 53) as f64;
+        ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()) as f32
     }
 }
 
@@ -118,6 +124,10 @@ pub struct Kf {
     pub coef: Vec<Vec<f32>>, // compressed members (r numbers each); empty when the deltas were dropped
     pub ncoef: usize,        // number of compressed members, kept even when `coef` is dropped
     pub frozen: bool,
+    /// Mean and standard deviation of the members' code lengths (bits) when the keyframe froze; NaN before that and in
+    /// version-1 state files. The per-keyframe gate threshold rule reads them.
+    pub cmean: f32,
+    pub csd: f32,
     gate: f32,
     next_fit: usize,
     mu_sq: f32,
@@ -131,7 +141,7 @@ impl Kf {
     }
     /// Isotropic keyframe anchored at one example (used only by `Growth::Gate`).
     fn new(x: &[f32], label: usize, s2: f32) -> Self {
-        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], ncoef: 0, frozen: false, gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![] };
+        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], ncoef: 0, frozen: false, cmean: f32::NAN, csd: f32::NAN, gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![] };
         k.logdet = x.len() as f32 * s2.ln();
         k.cache();
         k
@@ -241,7 +251,7 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
     let s2 = ((1.0 - b) * s2 + b * v).max(1e-4);
     lam.iter_mut().for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
     let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
-    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], ncoef: 0, frozen: false, gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![] };
+    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], ncoef: 0, frozen: false, cmean: f32::NAN, csd: f32::NAN, gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![] };
     k.cache();
     if n >= YOUNG {
         let c: Vec<f32> = k.raw.iter().map(|p| k.bits(p)).collect();
@@ -398,6 +408,11 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, n_label: usize, seed: u64) -> (Vec<Kf>, u
         }
     }
     for k in kfs.iter_mut() {
+        // code-length statistics of the members, kept with the frozen keyframe for the gate threshold rule
+        let c: Vec<f32> = k.points().iter().map(|p| k.bits(p)).collect();
+        let m = c.iter().sum::<f32>() / c.len().max(1) as f32;
+        k.cmean = m;
+        k.csd = (c.iter().map(|v| (v - m).powi(2)).sum::<f32>() / c.len().max(1) as f32).sqrt().max(1e-3);
         let raw = std::mem::take(&mut k.raw);
         let (mu, u) = (&k.mu, &k.u);
         k.coef.extend(raw.iter().map(|p| u.iter().map(|u| u.iter().zip(p.iter().zip(mu)).map(|(u, (a, b))| u * (a - b)).sum()).collect::<Vec<f32>>()));
@@ -612,25 +627,40 @@ impl Mem {
     /// Scores of rows laid out as K numbers plus the dropped squared length: per class, minus the bits of the cheapest
     /// keyframe (code length + share of the class + dropped part); -inf for classes with no keyframe. `threads` >= 1.
     pub fn score(&self, rows: &[f32], threads: usize) -> Vec<f32> {
+        self.score_z(rows, threads).0
+    }
+
+    /// `score` plus, per class, the gate z-score of its best-fitting keyframe: max over the class's keyframes of
+    /// -(bits - cmean) / csd, using in-space code length only (no share or dropped-part term). Above about -3 means
+    /// the row sits inside some keyframe's usual range. NaN when the keyframes carry no statistics (version-1 state).
+    pub fn score_z(&self, rows: &[f32], threads: usize) -> (Vec<f32>, Vec<f32>) {
         let k1 = self.cfg.k + 1;
         assert_eq!(rows.len() % k1, 0, "query rows must have K + 1 numbers");
         let n = rows.len() / k1;
         let prior: Vec<f32> = self.kfs.iter().map(|k| -(k.n() as f32 / self.per_label[k.label].max(1) as f32).log2()).collect();
         let mut out = vec![f32::NEG_INFINITY; n * N_CLASSES];
+        let mut zout = vec![f32::NEG_INFINITY; n * N_CLASSES];
         let per = n.div_ceil(threads.max(1)).max(1);
         std::thread::scope(|sc| {
-            for (ci, chunk) in out.chunks_mut(per * N_CLASSES).enumerate() {
+            for (ci, (chunk, zchunk)) in out.chunks_mut(per * N_CLASSES).zip(zout.chunks_mut(per * N_CLASSES)).enumerate() {
                 let prior = &prior;
                 sc.spawn(move || {
-                    for (i, o) in chunk.chunks_mut(N_CLASSES).enumerate() {
+                    for (i, (o, zo)) in chunk.chunks_mut(N_CLASSES).zip(zchunk.chunks_mut(N_CLASSES)).enumerate() {
                         let row = &rows[(ci * per + i) * k1..(ci * per + i + 1) * k1];
                         let (x, e) = (&row[..k1 - 1], row[k1 - 1]);
                         let xx = dot(x, x);
                         let mut best = [f32::INFINITY; N_CLASSES];
                         for (k, p) in self.kfs.iter().zip(prior) {
-                            let c = k.bits_fast(x, xx) + p;
+                            let bits = k.bits_fast(x, xx);
+                            let c = bits + p;
                             if c < best[k.label] {
                                 best[k.label] = c;
+                            }
+                            let z = -(bits - k.cmean) / k.csd;
+                            if z.is_nan() {
+                                zo[k.label] = f32::NAN;
+                            } else if z > zo[k.label] {
+                                zo[k.label] = z;
                             }
                         }
                         let off = self.off_bits(e);
@@ -641,6 +671,40 @@ impl Mem {
                 });
             }
         });
+        (out, zout)
+    }
+
+    /// Pseudo-examples drawn from the keyframes' own probabilistic-PCA models: `per_class` rows for every class that has
+    /// keyframes, shared among its keyframes by their member counts (at least one each). Each row is the anchor plus a
+    /// normal draw along every direction (variance lam) and off the patch (variance s2). Reads only the keyframes, so a
+    /// memory whose deltas were dropped samples the same rows. Deterministic for a seed.
+    pub fn sample(&self, per_class: usize, seed: u64) -> Vec<(usize, Vec<f32>)> {
+        let mut rng = Rng::new(seed);
+        let mut out = vec![];
+        let mut labels: Vec<usize> = self.kfs.iter().map(|k| k.label).collect();
+        labels.sort();
+        labels.dedup();
+        for l in labels {
+            let ks: Vec<&Kf> = self.kfs.iter().filter(|k| k.label == l).collect();
+            let total: usize = ks.iter().map(|k| k.n().max(1)).sum();
+            for k in ks {
+                let n = ((per_class * k.n().max(1)) as f64 / total as f64).round().max(1.0) as usize;
+                for _ in 0..n {
+                    // off-patch noise, with its part along the directions removed, then the directions' own draws
+                    let mut x: Vec<f32> = (0..k.mu.len()).map(|_| rng.normal() * k.s2.sqrt()).collect();
+                    for u in &k.u {
+                        let c = dot(u, &x);
+                        x.iter_mut().zip(u).for_each(|(a, b)| *a -= c * b);
+                    }
+                    for (u, lam) in k.u.iter().zip(&k.lam) {
+                        let c = rng.normal() * lam.sqrt();
+                        x.iter_mut().zip(u).for_each(|(a, b)| *a += c * b);
+                    }
+                    x.iter_mut().zip(&k.mu).for_each(|(a, b)| *a += b);
+                    out.push((l, x));
+                }
+            }
+        }
         out
     }
 
@@ -661,7 +725,7 @@ impl Mem {
         put_u32(&mut b, k.label as u32);
         put_u32(&mut b, k.u.len() as u32);
         put_u64(&mut b, k.ncoef as u64);
-        put_f32s(&mut b, &[k.s2, k.logdet]);
+        put_f32s(&mut b, &[k.s2, k.logdet, k.cmean, k.csd]);
         put_f32s(&mut b, &k.mu);
         put_f32s(&mut b, &k.lam);
         for u in &k.u {
@@ -676,7 +740,7 @@ impl Mem {
             return Err(bad("only a memory between tasks (after sleep) can be saved"));
         }
         let mut b = b"KFM2".to_vec();
-        put_u32(&mut b, 1);
+        put_u32(&mut b, 2);
         let c = self.cfg;
         put_u32(&mut b, c.k as u32);
         put_u32(&mut b, c.r as u32);
@@ -705,7 +769,8 @@ impl Mem {
         if r.take(4)? != b"KFM2" {
             return Err(bad("not a KFM2 state file"));
         }
-        if r.u32()? != 1 {
+        let version = r.u32()?;
+        if version != 1 && version != 2 {
             return Err(bad("unsupported KFM2 version"));
         }
         let k = r.u32()? as usize;
@@ -727,10 +792,12 @@ impl Mem {
             let nr = r.u32()? as usize;
             let ncoef = r.u64()? as usize;
             let (s2, logdet) = (r.f32()?, r.f32()?);
+            // version 1 has no code-length statistics
+            let (cmean, csd) = if version >= 2 { (r.f32()?, r.f32()?) } else { (f32::NAN, f32::NAN) };
             let mu = r.f32s(k)?;
             let lam = r.f32s(nr)?;
             let u = (0..nr).map(|_| r.f32s(k)).collect::<io::Result<Vec<Vec<f32>>>>()?;
-            let mut kf = Kf { label, mu, u, lam, s2, logdet, raw: vec![], coef: vec![], ncoef, frozen: true, gate: f32::INFINITY, next_fit: usize::MAX, mu_sq: 0.0, umu: vec![] };
+            let mut kf = Kf { label, mu, u, lam, s2, logdet, raw: vec![], coef: vec![], ncoef, frozen: true, cmean, csd, gate: f32::INFINITY, next_fit: usize::MAX, mu_sq: 0.0, umu: vec![] };
             kf.cache();
             kfs.push(kf);
         }

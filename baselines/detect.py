@@ -95,11 +95,15 @@ def make_detections(image_ids, boxes, S, tau, scale, nms_iou=0.5, obj=None, alph
     image_ids, boxes: one entry per proposal. S: proposals x 80 score matrix (-inf for unseen classes).
     obj, alpha: optional objectness probability per proposal; the confidence becomes conf^(1-alpha) * obj^alpha, so
     alpha = 0 is the plain rule and larger alpha ranks object-like proposals higher (known and unknown alike)."""
-    best = S.max(1)
-    cls = S.argmax(1)
-    known = best >= tau
+    return make_detections_nv(image_ids, boxes, S.argmax(1), S.max(1) - tau, scale, nms_iou, obj, alpha)
+
+
+def make_detections_nv(image_ids, boxes, cls, nv, scale, nms_iou=0.5, obj=None, alpha=0.0):
+    """The same from per-proposal labels and novelty margins (baselines/rules.py): known where nv >= 0, unknown otherwise,
+    and the confidence grows with |nv| / scale on either side."""
+    known = nv >= 0
     labels = np.where(known, cls, UNKNOWN)
-    conf = logistic(np.where(known, best - tau, tau - best) / scale)
+    conf = logistic(np.abs(nv) / scale)
     if obj is not None and alpha > 0:
         conf = conf ** (1 - alpha) * np.clip(obj, 1e-6, 1) ** alpha
     dets = {}

@@ -71,6 +71,17 @@ and runs the Rust and Python tests; rsync leaves `memory/target` out, so always 
 `baselines.sbatch` with `--methods keyframe` and the `--kf-*` flags (`docs/memory.md`). `scripts/slurm/memory_pilot.sh`
 submits the VOC check, and `experiments/pick_config.py` makes the calibration-only choices from its CSVs.
 
+To run another branch beside the main code, sync it to its own folder (for example `$KF_ROOT/code_thr`) and pass that
+folder to every job with `sbatch --export=ALL,KF_CODE=$KF_ROOT/code_thr ...`. `common.sh` then points `KF_MEM_BIN` at that
+folder's own `kfmem`, so build it there first with `memory_build.sbatch`.
+
+## Analysis scripts
+
+- `experiments/summarize.py RESULTS --scorer geom+feat` prints the tables, the published M-OWODB numbers included.
+- `experiments/plot_bytes.py RESULTS --rule share|heldout --out results/bytes_share` draws accuracy against stored bytes.
+- `experiments/add_class_cost.py` measures the time and bytes of learning one new class after task 1, per method.
+- `experiments/diag_threshold.py` shows which calibration boxes and proposals each threshold rule keeps, by task group.
+
 ## Evaluation
 
 `python3 -m unittest discover -s tests` runs the evaluator, byte-counter and cache-writer tests.

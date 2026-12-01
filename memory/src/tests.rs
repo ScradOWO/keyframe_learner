@@ -177,3 +177,62 @@ fn memory_classifies_its_classes() {
     }).count();
     assert!(ok as f32 / test.len() as f32 > 0.95);
 }
+
+#[test]
+fn gate_z_scores_are_finite_and_members_sit_inside_their_gate() {
+    let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 14);
+    m.learn_task(&task(&[0, 1], 300, 2, 14)).unwrap();
+    assert!(m.kfs.iter().all(|k| k.cmean.is_finite() && k.csd > 0.0));
+    let test = task(&[0, 1], 100, 2, 14).rows;
+    let (s, z) = m.score_z(&queries(&test), 3);
+    assert_eq!(s, m.score(&queries(&test), 1), "score_z must give the same scores as score");
+    let own: Vec<f32> = z.chunks(N_CLASSES).zip(&test).map(|(row, (l, _))| row[*l]).collect();
+    assert!(own.iter().all(|v| v.is_finite()));
+    let inside = own.iter().filter(|v| **v >= -3.0).count() as f32 / own.len() as f32;
+    assert!(inside > 0.9, "only {inside} of fresh rows from the same classes fall inside a gate");
+    // a class with no keyframe has no z-score
+    assert!(z.chunks(N_CLASSES).all(|row| row[5] == f32::NEG_INFINITY));
+}
+
+#[test]
+fn version_one_state_files_still_load_without_statistics() {
+    let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 15);
+    m.learn_task(&task(&[0, 1], 300, 2, 15)).unwrap();
+    let v2 = m.state_bytes().unwrap();
+    // rewrite as version 1: drop cmean and csd (8 bytes) from every record
+    let head = 4 + 4 + 4 + 4 + 12 + 4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 8 * N_CLASSES + 4;
+    let mut v1 = v2[..head].to_vec();
+    v1[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let mut pos = head;
+    for k in &m.kfs {
+        let rec = Mem::record_bytes(k);
+        v1.extend(&rec[..24]);
+        v1.extend(&rec[32..]);
+        pos += rec.len();
+    }
+    assert_eq!(pos, v2.len());
+    let old = Mem::from_state_bytes(&v1).unwrap();
+    assert!(old.kfs.iter().all(|k| k.cmean.is_nan()));
+    let q = queries(&task(&[0, 1], 20, 2, 15).rows);
+    assert_eq!(old.score(&q, 2), m.score(&q, 2), "statistics must not change the scores");
+}
+
+#[test]
+fn pseudo_examples_come_from_the_keyframes_and_are_classified_as_their_class() {
+    let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 16);
+    m.learn_task(&task(&[0, 1, 2], 300, 2, 16)).unwrap();
+    let rows = m.sample(100, 3);
+    assert_eq!(rows, m.sample(100, 3), "sampling must be deterministic for a seed");
+    for l in 0..3 {
+        let n = rows.iter().filter(|(c, _)| *c == l).count();
+        assert!((90..=110).contains(&n), "class {l} got {n} rows");
+    }
+    // the memory labels its own pseudo-examples as their class
+    let s = m.score(&queries(&rows), 2);
+    let ok = s.chunks(N_CLASSES).zip(&rows).filter(|(row, (l, _))| (0..N_CLASSES).max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap() == *l).count();
+    assert!(ok as f32 / rows.len() as f32 > 0.9);
+    // the deltas play no part
+    let mut light = Mem::from_state_bytes(&m.state_bytes().unwrap()).unwrap();
+    light.kfs.iter_mut().for_each(|k| k.coef.clear());
+    assert_eq!(light.sample(100, 3), rows);
+}

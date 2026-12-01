@@ -2,7 +2,7 @@
 
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-29. CS 7170 Advanced Perception.
 
-The memory is a Rust crate in `memory/` (binary `kfmem`). It was adapted from `keyframe_learner/src/manifold.rs`, which
+The memory is a Rust crate in `memory/` (binary `kfmem`). It was adapted from `src/manifold.rs` at the repository root, which
 stays unchanged as the reference. Python reaches it through `baselines/keyframe.py`, so it is run, thresholded and scored
 exactly like the baselines (`docs/baselines.md`).
 
@@ -42,6 +42,33 @@ class only adds keyframes beside them.
 `--kf-growth one` keeps one keyframe per class (the ablation). `--kf-growth gate` restores the old rule, where an example
 the gate rejects becomes a new keyframe at once. That option exists for a later comparison.
 
+## Per-class offsets (`--kf-bias`, experimental)
+
+New keyframes can encode an old class's regions more cheaply than that class's own frozen keyframes do. When that happens,
+old-class boxes get labelled as the new class even though no frozen keyframe changed. `--kf-bias` adds one offset in bits
+per class to counter this:
+
+1. After each task, `kfmem sample` draws pseudo-examples from the saved keyframes (200 per class, shared among a class's
+   keyframes by member count). Each keyframe is a probabilistic PCA model, so this needs no stored examples and works the
+   same with the deltas dropped.
+2. The memory scores those pseudo-examples. `keyframe.fit_offsets` then moves each class's offset by
+   log2(wanted share / predicted share) until the pseudo-examples are labelled in their true proportions. It is a fixed-point
+   prior adjustment, not gradient training.
+3. Scores become minus bits plus the offset. The offsets are refitted after every task, while the keyframes stay frozen. They
+   add one stored number per seen class, which `bytes` includes. The run names carry `_bias`.
+
+On the smoke run the pseudo-examples were already labelled correctly 99.98% of the time before any offset was fitted. A
+keyframe's own samples always fit that keyframe well, so they cannot show it taking over another class's real boxes, and
+the offsets barely moved.
+
+`--kf-bias cal` fits the same offsets on real data instead: the calibration boxes of the classes seen so far, in the
+memory's `tune` step, which every method already runs on those boxes after each task. It reads no test images and no
+labels of future classes. Rows record accuracy on those boxes before and after the fit, split into old and new classes
+(`kf_cal_old_acc_before` and the like). The run names carry `_calbias`. `--kf-bias` with no value still means `pseudo`.
+
+The offsets are added to the scores every threshold rule reads (`--rules`), so `--kf-bias cal` can be combined with
+any rule. That combination has not been run yet.
+
 ## The description-length test
 
 Costs are in bits. q is the number of bits charged per stored number. It is 16, what an f16 really costs, so description
@@ -59,6 +86,10 @@ keyframe after a class's first one in a task is backed by a drop in total bits, 
 log.
 
 ## Scoring (`kfmem score`)
+
+When a keyframe freezes, it also stores the mean and standard deviation of its members' code lengths. `kfmem score
+--z-out FILE` uses them to write, per class, the z-score of the row under the class's closest keyframe. The gate threshold
+rule reads it (`docs/baselines.md`). These two numbers never change the scores themselves.
 
 The score of class c for a row is minus the bits of c's cheapest keyframe (code length, plus the share term, plus the
 off-space term). It is `-inf` for classes with no keyframe. The label is the class with the fewest bits. There is no

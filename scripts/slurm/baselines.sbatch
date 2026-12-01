@@ -14,5 +14,5 @@ set -e
 source /scratch/basak.r/keyframe/code/scripts/slurm/common.sh
 export KF_RESULTS=$KF_ROOT/results   # outside code/, so syncing code never touches results
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-16}
-cd $KF_ROOT/code
+cd $KF_CODE
 $PY baselines/run_baselines.py "$@"
