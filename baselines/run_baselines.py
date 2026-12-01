@@ -145,7 +145,7 @@ def main():
     ap.add_argument("--rules", default=None,
                     help="comma-separated threshold rules from baselines/rules.py, or 'all'; every rule is evaluated from "
                          "the same learned method, one row per rule (overrides --threshold and --accept)")
-    ap.add_argument("--kf-K", type=int, default=64, help="keyframe memory: object-space dimension")
+    ap.add_argument("--kf-K", type=int, default=64, help="keyframe memory: object-space dimension (768 = no projection)")
     ap.add_argument("--kf-r", type=int, default=16, help="keyframe memory: directions per keyframe")
     ap.add_argument("--kf-growth", default="dl", choices=("dl", "one", "gate"), help="keyframe memory: how keyframes are created")
     ap.add_argument("--kf-q", type=float, default=16.0, help="keyframe memory: bits per stored number in description length")

@@ -16,7 +16,8 @@ deltas) go to a separate file and can be dropped, and storage is reported both w
 The **object space** is K-dimensional (K = 32, 64 or 256). Its axes come from a PCA fitted once on unlabelled SAM
 proposals of task-1 training images, with every image in the test or calibration lists left out. After that the axes
 never change, because frozen keyframes are stored in their coordinates. The basis (768 x K plus the mean) is counted in the
-memory's bytes. Each row also carries the squared length the projection dropped. One isotropic term, shared by every
+memory's bytes. `--kf-K 768` skips the projection: rows are only centred, nothing is dropped, only the mean is stored, and the
+gate rule then uses the in-space z alone. Each row also carries the squared length the projection dropped. One isotropic term, shared by every
 keyframe, charges for it. It never changes which class wins, but it makes regions off the object space expensive, which
 helps flag unknowns.
 

@@ -225,6 +225,23 @@ class KeyframeMemoryTests(unittest.TestCase):
         np.testing.assert_allclose(Q[:, :8].astype(np.float64) ** 2 @ np.ones(8) + Q[:, 8], (Xc.astype(np.float64) ** 2).sum(1), rtol=1e-3)
         self.assertGreater(space["s2_off"], 0)
 
+    def test_full_dimension_space_is_the_identity(self):
+        X, _ = blobs([0, 1, 2], per=30, seed=3)
+        space = KF.fit_object_space(X, X.shape[1])
+        Q = KF.project(X, space)
+        np.testing.assert_allclose(Q[:, :-1], X - space["mean"], atol=1e-6)
+        self.assertTrue((Q[:, -1] == 0).all())
+        self.assertEqual(space["d_off"], 0)
+
+    @unittest.skipUnless(HAVE_KFMEM, "kfmem not built")
+    def test_full_dimension_memory_stores_no_basis(self):
+        X, y = blobs([0, 1, 2], per=40, seed=4)
+        with tempfile.TemporaryDirectory() as tmp:
+            m = KF.KeyframeMemory(KF.fit_object_space(X, X.shape[1]), tmp, r=2, pool=10)
+            m.learn(0, X, y)
+            self.assertEqual(m.parts()["object_space_basis"].n, X.shape[1])  # the mean only, no D x D basis
+            self.assertGreater((m.scores(X).argmax(1) == y).mean(), 0.95)
+
     @unittest.skipUnless(HAVE_KFMEM, "kfmem not built")
     def test_memory_classifies_and_counts_bytes(self):
         Xa, _ = blobs(list(range(0, 5)) + list(range(20, 25)), seed=1)

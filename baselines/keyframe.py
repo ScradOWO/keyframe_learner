@@ -49,6 +49,11 @@ def fit_object_space(X, k, max_rows=200000, seed=0):
     variance of what the projection drops (s2_off over d_off = D - k dimensions)."""
     rng = np.random.default_rng(seed)
     X = np.asarray(X, np.float32)
+    if k >= X.shape[1]:
+        # no projection: the rows stay as they are (centred), nothing is dropped and no basis is stored
+        d = X.shape[1]
+        return {"mean": X.mean(0), "basis": np.eye(d, dtype=np.float32), "k": d, "d_off": 0, "s2_off": 1e-6,
+                "fit_rows": len(X), "identity": True}
     if len(X) > max_rows:
         X = X[np.sort(rng.choice(len(X), max_rows, replace=False))]
     mean = X.mean(0)
@@ -64,7 +69,7 @@ def fit_object_space(X, k, max_rows=200000, seed=0):
 def project(X, space):
     """Rows of K numbers in the object space plus the squared length the projection dropped, as float32 (n x K+1)."""
     Xc = np.asarray(X, np.float32) - space["mean"]
-    Z = Xc @ space["basis"]
+    Z = Xc if space.get("identity") else Xc @ space["basis"]
     e = np.maximum((Xc * Xc).sum(1) - (Z * Z).sum(1), 0.0)
     return np.concatenate([Z, e[:, None]], 1).astype("<f4")
 
@@ -306,7 +311,8 @@ class KeyframeMemory(M.Learner):
             return np.fromfile(o, "<f4").reshape(len(Q), M.N_CLASSES)
 
     def _basis_floats(self):
-        return self.space["basis"].size + self.space["mean"].size
+        # an identity space stores only its mean
+        return self.space["mean"].size + (0 if self.space.get("identity") else self.space["basis"].size)
 
     def parts(self):
         """What inference needs: keyframes and the object-space basis (deltas dropped), plus the offsets with bias."""

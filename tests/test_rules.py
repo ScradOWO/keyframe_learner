@@ -132,6 +132,18 @@ class MemoryRules(unittest.TestCase):
                 self.assertGreater(float((nv_k >= 0).mean()), float((nv_u >= 0).mean()), rule)
             self.assertGreater(R.extra_floats("gate:s95", 4, m.info["keyframes"]), 0)
 
+    def test_gate_without_a_dropped_part_uses_the_in_space_z(self):
+        X, y = blobs(list(range(4)), per=60, seed=5)
+        Xv, yv = blobs(list(range(4)), per=20, seed=6)
+        with tempfile.TemporaryDirectory() as tmp:
+            m = KF.KeyframeMemory(KF.fit_object_space(X, X.shape[1]), tmp, r=4, pool=10)
+            m.learn(0, X, y)
+            ext = m.scores_ext(Xv)
+            fr = R.choose("gate:s95", ext, yv, list(m.seen), [], m)
+            lab, v = R.novelty("gate", ext, fr["params"], list(m.seen))
+            np.testing.assert_allclose(v, ext["Z"][np.arange(len(yv)), lab])
+            self.assertGreater(len(np.unique(v)), len(v) // 2)  # not clipped to one value
+
 
 if __name__ == "__main__":
     unittest.main()

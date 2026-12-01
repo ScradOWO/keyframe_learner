@@ -82,6 +82,7 @@ def fit(nov, ext, y, seen, mem=None):
         p.update(med=med, sd=sd, cut=cut)
     if nov == "gate":
         p["off_mean"], p["off_sd"] = mem.off_stats()
+        p["has_off"] = mem.space["d_off"] > 0  # with K = D nothing is dropped, and its z would be 0 for every row
     return p
 
 
@@ -107,7 +108,7 @@ def novelty(nov, ext, p, seen):
     elif nov == "gate":
         z_in = ext["Z"][np.arange(len(S)), lab]
         z_off = -(ext["off"] - p["off_mean"]) / p["off_sd"]
-        v = np.minimum(z_in, z_off)
+        v = np.minimum(z_in, z_off) if p.get("has_off", True) else z_in
     elif nov == "null":
         v = best - ext["N"]
     else:
