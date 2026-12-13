@@ -195,7 +195,7 @@ class LinearHead(Learner):
         assert mode != "replay" or budget_bytes, "replay needs a byte budget"
         self.mode, self.budget, self.epochs, self.wd, self.lr, self.seed = mode, budget_bytes, epochs, wd, lr, seed
         self.device = device or pick_device()
-        self.name = {"joint": "linear_joint", "ft": "linear_ft", "replay": f"linear_replay_{int(budget_bytes or 0) // 10**6}MB"}[mode]
+        self.name = {"joint": "linear_joint", "ft": "linear_ft", "replay": f"linear_replay_{(budget_bytes or 0) / 10**6:.12g}MB"}[mode]
         self.rng = np.random.default_rng(seed)
         self.W = None
         self.all_X, self.all_y = [], []      # joint only

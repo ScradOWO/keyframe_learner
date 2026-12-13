@@ -4,12 +4,9 @@
 
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-01. CS 7170 Advanced Perception.
 
-Task 1 is the 20 VOC classes, learned from VOC 2007 train crops; tasks 2-4 are the M-OWODB task-2..4 classes, learned
-from COCO val2017 train crops (our image split). Calibration: the cal images' crops of both datasets (VOC classes appear
-in COCO images too, as in M-OWODB). Test: the test crops of both. The object space is a PCA of unlabelled task-1 crops
-(VOC ground-truth and background crops), as run_baselines fits it on task-1 proposals. Only ground-truth crops are learned
-and scored, so this checks labelling, interference between tasks and the unknown rule, not detection. Every fitted
-statistic reads calibration crops only; test crops are only scored.
+Uses the same cache and disjoint image roles as run_baselines. Set KF_ROOT to the
+local pilot directory. The old val2017 custom split overlaps the official test
+list and is deliberately excluded. This diagnostic scores crops only.
 
 Variants (the memory itself is unchanged, only the rows it receives):
   base   kfmem exactly as in the M-OWODB runs
@@ -46,44 +43,24 @@ GROUPS = ["T1 voc", "T1 coco", "T2", "T3", "T4"]
 # ---------------------------------------------------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------------------------------------------------
-def read(ds, name):
-    """(features, rows) of one crop file; rows are image id, box (4) and the dataset's own label."""
-    d = os.path.join(REPO, "datasets", ds, "feats")
-    rows = np.loadtxt(os.path.join(d, name + ".tsv"), delimiter="\t", ndmin=2)
-    X = np.fromfile(os.path.join(d, name + ".f32"), "<f4").reshape(len(rows), 768)
-    return X, rows
-
-
-def ore_labels(ds, lab):
-    """Dataset label indices -> ORE class indices (M-OWODB order)."""
-    import json
-    meta = json.load(open(os.path.join(REPO, "datasets", ds, "feats", "meta.json")))
-    names = [meta["names"][str(c)] for c in meta["cats"]]
-    idx = np.array([C.CLASS_INDEX[C.COCO_TO_ORE.get(n, n)] for n in names])
-    return idx[lab.astype(int)]
-
-
 def load():
-    """Train rows per task, calibration rows and test rows (features prepped like run_baselines), plus PCA rows."""
-    out = {}
-    for split in ("train", "test"):
-        Xv, rv = read("voc", f"{split}_gt")
-        Xc, rc = read("coco", f"{split}_gt")
-        yv, yc = ore_labels("voc", rv[:, 5]), ore_labels("coco", rc[:, 5])
-        out[split] = (np.concatenate([Xv, Xc]), np.concatenate([yv, yc]),
-                      np.concatenate([np.zeros(len(yv), bool), np.ones(len(yc), bool)]),
-                      np.concatenate([rv[:, 0], rc[:, 0]]).astype(int))
-    X, y, coco, img = out["train"]
-    cal = img % 10 == 1  # the calibration images of both pilots (coco_detect.is_cal)
+    """Reuse the detection study's split, crop normalization and unlabelled PCA rows."""
+    roles = data.load_roles()
+    train = {q: data.read_queue(q, "G") for q in set(data.TASK_QUEUE)}
     tasks = []
-    for t in range(4):
-        # task 1 from VOC only; later tasks from COCO only, so VOC classes inside COCO images stay unlabelled
-        keep = ~cal & np.isin(y, data.task_classes(t)) & (coco if t else ~coco)
-        tasks.append((data.prep(X[keep]), y[keep]))
-    Xb, rb = read("voc", "train_bg")
-    pca = np.concatenate([X[~cal & ~coco], Xb[rb[:, 0].astype(int) % 10 != 1]])
-    Xt, yt, ct, _ = out["test"]
-    return tasks, (data.prep(X[cal]), y[cal], coco[cal]), (data.prep(Xt), yt, ct), data.prep(pca)
+    for t, q in enumerate(data.TASK_QUEUE):
+        X, y = data.learning_set(train[q], roles, t)
+        tasks.append((data.prep(X), y))
+
+    def crops(queue):
+        """Separate task-1 objects by source dataset for the domain-shift diagnostic."""
+        rows = data.read_queue(queue, "G")
+        mask = rows["difficult"] == 0
+        coco = np.array([C.image_source(i) == "coco" for i in rows["image_id"][mask]])
+        return data.prep(rows["feat"][mask]), rows["label"][mask], coco
+
+    proposals = data.read_queue("q2_t1", "P")
+    return tasks, crops("q1_val"), crops("q0_test"), data.prep(proposals["feat"][KF.space_rows(proposals, roles)])
 
 
 def group_of(y, coco):
@@ -455,7 +432,7 @@ def baselines(tasks, calset, testset):
 if __name__ == "__main__":
     tasks, calset, testset, pca = load()
     print("train rows per task", [len(y) for _, y in tasks], "cal", len(calset[1]), "test", len(testset[1]), "pca", len(pca))
-    run_dir = runlog.start_run(f"mini_owod_K{K}_q{Q:g}_k{SHRINK:g}", dict(K=K, variants=VARIANTS, r=16, growth="dl", q=Q, z=3, shrink=SHRINK,
+    run_dir = runlog.start_run(f"cache_crops_K{K}_q{Q:g}_k{SHRINK:g}", dict(data_root=C.KF_ROOT, K=K, variants=VARIANTS, r=16, growth="dl", q=Q, z=3, shrink=SHRINK,
                                                        pool=40), SEED)
     rows = baselines(tasks, calset, testset)
     for v in VARIANTS:

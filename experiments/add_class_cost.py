@@ -77,9 +77,7 @@ def main():
     for name in names:
         # section: one learner after task 1
         if name == "keyframe":
-            sp = np.load(os.path.join(a.kf_run, "kf", "object_space.npz"))
-            space = {"mean": sp["mean"], "basis": sp["basis"], "k": sp["basis"].shape[1], "s2_off": float(sp["s2_off"]),
-                     "d_off": int(sp["d_off"])}
+            space = KF.load_space(os.path.join(a.kf_run, "kf", "object_space.npz"))
             workdir = tempfile.mkdtemp(prefix="addcls_")
             base = KF.KeyframeMemory(space, workdir)
             state1 = os.path.join(a.kf_run, "kf", "main", "state1.kfm")

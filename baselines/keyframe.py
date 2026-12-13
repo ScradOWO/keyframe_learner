@@ -66,6 +66,24 @@ def fit_object_space(X, k, max_rows=200000, seed=0):
             "fit_rows": len(X)}
 
 
+def save_space(path, space):
+    """Omit the redundant identity matrix for a full-dimensional model."""
+    np.savez(path, mean=space["mean"], s2_off=space["s2_off"], d_off=space["d_off"],
+             **({} if space.get("identity") else {"basis": space["basis"]}))
+
+
+def load_space(path):
+    """Read current and legacy PCA files, including full-rank rotations."""
+    with np.load(path, allow_pickle=False) as sp:
+        mean = sp["mean"]
+        basis = sp["basis"] if "basis" in sp else np.eye(mean.size, dtype=np.float32)
+        dropped = int(sp["d_off"])
+        if basis.shape != (mean.size, mean.size - dropped):
+            raise ValueError("invalid PCA dimensions")
+        return dict(mean=mean, basis=basis, k=basis.shape[1], s2_off=float(sp["s2_off"]), d_off=dropped,
+                    identity=dropped == 0 and np.array_equal(basis, np.eye(mean.size)))
+
+
 def project(X, space):
     """Rows of K numbers in the object space plus the squared length the projection dropped, as float32 (n x K+1)."""
     Xc = np.asarray(X, np.float32) - space["mean"]
@@ -313,6 +331,17 @@ class KeyframeMemory(M.Learner):
     def _basis_floats(self):
         # an identity space stores only its mean
         return self.space["mean"].size + (0 if self.space.get("identity") else self.space["basis"].size)
+
+    def checkpoint_bytes(self, rule):
+        """Actual files for the current dictionary, plus all delta files when retained."""
+        files = [self.state, os.path.join(os.path.dirname(self.workdir), "object_space.npz")]
+        if rule.startswith("null:"):
+            files.append(self.null_state)
+        if self.bias:
+            files.append(os.path.join(self.workdir, f"offsets{len(self.steps)}.npy"))
+        state = sum(map(os.path.getsize, files))
+        deltas = sum(os.path.getsize(os.path.join(self.workdir, f"deltas{i+1}.kfd")) for i in range(len(self.steps)))
+        return {"checkpoint_bytes": state, "checkpoint_bytes_with_deltas": state + deltas}
 
     def parts(self):
         """What inference needs: keyframes and the object-space basis (deltas dropped), plus the offsets with bias."""

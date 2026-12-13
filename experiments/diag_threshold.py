@@ -87,9 +87,7 @@ def main():
     rng = np.random.default_rng(0)
 
     # section: the memory's saved states and object space
-    sp = np.load(os.path.join(a.kf_run, "kf", "object_space.npz"))
-    space = {"mean": sp["mean"], "basis": sp["basis"], "k": sp["basis"].shape[1], "s2_off": float(sp["s2_off"]),
-             "d_off": int(sp["d_off"])}
+    space = KF.load_space(os.path.join(a.kf_run, "kf", "object_space.npz"))
     kf = KF.KeyframeMemory(space, os.path.join(a.kf_run, "kf", "diag"))
     kf_name = kf.name
     accept_b = {kf_name: heldout_accept(a.kf_run, kf_name), "ncm": heldout_accept(a.base_run, "ncm")}

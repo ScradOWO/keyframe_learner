@@ -40,7 +40,7 @@ def pretty(method):
             "linear_joint": "linear joint"}.get(method, method)
 
 
-def points(results, scorer, rule, task):
+def points(results, scorer, rule, task, seed=None):
     """Rows (label, is_memory, bytes, bytes_with_deltas, known, prev, run) for the chosen rule and task."""
     tag = TAG[scorer]
     if rule == "share":
@@ -50,14 +50,14 @@ def points(results, scorer, rule, task):
         runs = [f"full_base_heldout_{tag}", f"full_kf_heldout_{tag}"]
     out = []
     for name in runs:
-        d = latest(results, name)
+        d = latest(results, name, seed)
         if d is None:
             continue
         for (m, t), r in best_alpha(rows_of(d)).items():
             if t != task:
                 continue
-            wd = r.get("bytes_with_deltas")
-            out.append((pretty(m), m.startswith("keyframe_"), float(r["bytes"]), float(wd) if wd not in (None, "") else None,
+            wd = r.get("total_bytes_with_deltas", r.get("bytes_with_deltas"))
+            out.append((pretty(m), m.startswith("keyframe_"), float(r.get("total_bytes", r["bytes"])), float(wd) if wd not in (None, "") else None,
                         float(r["known_map50"]), float(r["prev_map50"]), os.path.basename(d)))
     return out
 
@@ -116,16 +116,17 @@ def main():
     ap.add_argument("--scorer", default="geom+feat", choices=tuple(TAG))
     ap.add_argument("--rule", default="share", choices=("share", "heldout"))
     ap.add_argument("--task", type=int, default=4)
+    ap.add_argument("--seed", type=int)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
-    pts = points(a.results, a.scorer, a.rule, a.task)
+    pts = points(a.results, a.scorer, a.rule, a.task, a.seed)
     if not pts:
         raise SystemExit("no runs found")
 
     # section: figure, two panels over the same bytes axis
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharex=True, layout="constrained")
-    main_label = next((p[0] for p in pts if p[1] and (p[6].endswith(f"full_kf_{TAG[a.scorer]}_s0")
-                                                or p[6].endswith(f"full_kf_heldout_{TAG[a.scorer]}_s0"))), None)
+    main_label = next((p[0] for p in pts if p[1] and (p[6].rsplit("_s",1)[0].endswith(f"full_kf_{TAG[a.scorer]}")
+                                                or p[6].rsplit("_s",1)[0].endswith(f"full_kf_heldout_{TAG[a.scorer]}"))), None)
     for ax, col, name in ((axes[0], 4, "known mAP"), (axes[1], 5, "previously-known mAP")):
         unclash(fig, ax, panel(ax, pts, col, f"{name} after task {a.task}", main_label))
     rule = "share 0.95" if a.rule == "share" else "held-out share"

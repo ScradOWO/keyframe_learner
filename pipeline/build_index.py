@@ -38,7 +38,8 @@ ROLE_FILES = {
 
 def read_ids(name):
     """Ids from a split file, in file order, duplicates kept (the published test file has duplicate lines)."""
-    return [l.strip() for l in open(os.path.join(C.SPLITS, name + ".txt")) if l.strip()]
+    with open(os.path.join(C.SPLITS, name + ".txt")) as f:
+        return [l.strip() for l in f if l.strip()]
 
 
 def voc_record(image_id):

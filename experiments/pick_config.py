@@ -44,6 +44,10 @@ def best_alpha(rows):
     best = {}
     for r in rows:
         key = (r["method"], int(r["task"]))
+        if key in best and best[key].get("threshold_rule") != r.get("threshold_rule"):
+            raise ValueError("Multiple rules require summarize_rules.py")
+        if key in best and "cal_known_map50" not in r:
+            raise ValueError("report fixed ranking weights separately with local_tables.py")
         if key not in best or r["cal_known_map50"] > best[key]["cal_known_map50"]:
             best[key] = r
     return best

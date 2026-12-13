@@ -15,6 +15,7 @@ With a partial cache (extraction still running, or --max-test-shards), the evalu
 are in the cache; the image list used is saved in the run folder and its size is in every row.
 """
 import argparse
+import csv
 import json
 import logging
 import os
@@ -108,10 +109,36 @@ def eval_image_list(imageset, test_ids, run_dir, out_name="eval_images.txt"):
     with open(imageset) as f:
         lines = [l.strip() for l in f if l.strip()]
     kept = [i for i in lines if i in have]
+    if not kept:
+        raise ValueError(f"no cached images from {imageset}")
     path = os.path.join(run_dir, out_name)
     with open(path, "w") as f:
         f.write("\n".join(kept) + "\n")
     return path, len(set(kept)), len(set(lines))
+
+
+def tune_linear(first_task, val, epochs, device):
+    """Choose one setting on task 1 alone, before later labels can affect it."""
+    X, y = first_task
+    Xv, yv = data.seen_gt(val, 20)
+    if not len(yv) or np.any((y < 0) | (y >= 20)):
+        raise ValueError("linear tuning requires task-1 training and calibration boxes")
+    return M.pick_linear_hparams(data.prep(X), y, data.prep(Xv), yv, epochs=epochs, device=device)
+
+
+def replay_limits(path, tasks):
+    """Read one inference budget per task from a reference keyframe run."""
+    limits = {}
+    with open(path) as f:
+        for row in csv.DictReader(f):
+            if row["method"].startswith("keyframe"):
+                t = int(row["task"])
+                size = int(row["bytes"]) + int(row.get("rule_bytes") or 0)
+                if limits.setdefault(t, size) != size or size < B.count_bytes(B.linear_head_parts(20*t)):
+                    raise ValueError(f"ambiguous or insufficient replay budget at task {t}")
+    if not set(range(1, tasks+1)) <= limits.keys():
+        raise ValueError("reference run lacks a replay budget for each requested task")
+    return [limits[i+1] for i in range(tasks)]
 
 
 def main():
@@ -119,6 +146,8 @@ def main():
     ap.add_argument("--methods", default=",".join(ALL_METHODS))
     ap.add_argument("--tasks", type=int, default=4, help="run tasks 1..N")
     ap.add_argument("--replay-mb", default="5", help="comma-separated replay budgets in MB (10^6 bytes), head included")
+    ap.add_argument("--match-replay", help="reference keyframe metrics.csv for per-task replay budgets")
+    ap.add_argument("--fixed-alpha", action="store_true", help="predeclared ranking weights, skip calibration detection AP")
     ap.add_argument("--accept", type=float, default=0.95, help="share of calibration known boxes kept known by the unknown threshold")
     ap.add_argument("--nms", type=float, default=0.5, help="class-wise NMS IoU; 1 disables")
     ap.add_argument("--epochs", type=int, default=30)
@@ -159,7 +188,10 @@ def main():
 
     names = a.methods.split(",")
     replay_mb = [float(v) for v in a.replay_mb.split(",")]
-    run_dir = runlog.start_run(a.name, vars(a), a.seed)
+    limits = replay_limits(a.match_replay, a.tasks) if a.match_replay else None
+    if limits:
+        replay_mb = [limits[0] / 1e6]
+    run_dir = runlog.start_run(a.name, dict(vars(a), data_root=C.KF_ROOT), a.seed)
     log = logging.getLogger("baselines")
     log.setLevel(logging.INFO)
     for h in (logging.FileHandler(os.path.join(run_dir, "run.log")), logging.StreamHandler(sys.stdout)):
@@ -192,7 +224,13 @@ def main():
         json.dump(used, f)
     train_gt = {q: data.read_queue(q, "G", shards=used[q]) for q in train_queues}
     sets = [data.learning_set(train_gt[data.TASK_QUEUE[t]], roles, t) for t in range(a.tasks)]
-    imageset, n_eval_images, n_list_images = eval_image_list(os.path.join(C.SPLITS, a.test_list + ".txt"), test_p["image_id"], run_dir)
+    # An image with GT but zero SAM boxes must still count against recall.
+    cached = set(test_p["image_id"]) | set(test_g["image_id"])
+    imageset, n_eval_images, n_list_images = eval_image_list(os.path.join(C.SPLITS, a.test_list + ".txt"), cached, run_dir)
+    with open(imageset) as f:
+        included = set(f.read().split())
+    if included != cached:
+        test_p, test_g = (data.subset(d, np.isin(d["image_id"], list(included))) for d in (test_p, test_g))
     log.info(f"loaded in {time.time() - t0:.0f}s: {len(test_p['image_id'])} test proposals, {n_eval_images}/{n_list_images} "
              f"test images, {len(val['image_id'])} calibration boxes, learning boxes per task {[len(s[1]) for s in sets]}")
     for t, (X, y) in enumerate(sets):
@@ -201,9 +239,7 @@ def main():
 
     lr, wd = 1e-3, 1e-4
     if any(n.startswith("linear") for n in names):
-        Xv, yv = data.seen_gt(val, 20 * a.tasks)
-        lr, wd, acc = M.pick_linear_hparams(data.prep(np.concatenate([s[0] for s in sets])), np.concatenate([s[1] for s in sets]),
-                                            data.prep(Xv), yv, epochs=a.epochs, device=a.device)
+        lr, wd, acc = tune_linear(sets[0], val, a.epochs, a.device)
         log.info(f"linear head chosen on calibration boxes: lr {lr:g}, weight decay {wd:g} (calibration accuracy {100 * acc:.1f}%)")
 
     # --- keyframe memory: fit the shared object space once, on unlabelled task-1 training proposals ------------------
@@ -216,8 +252,7 @@ def main():
         del trP
         kf_dir = os.path.join(run_dir, "kf")
         os.makedirs(kf_dir, exist_ok=True)
-        np.savez(os.path.join(kf_dir, "object_space.npz"), mean=space["mean"], basis=space["basis"],
-                 s2_off=space["s2_off"], d_off=space["d_off"])
+        KF.save_space(os.path.join(kf_dir, "object_space.npz"), space)
         rule_list = R.ALL_RULES if a.rules == "all" else (a.rules.split(",") if a.rules else [])
         kf = {"space": space, "workdir": kf_dir, "r": a.kf_r, "growth": a.kf_growth, "q": a.kf_q, "pool": a.kf_pool,
               "null": any(r.startswith("null:") for r in rule_list),
@@ -235,9 +270,13 @@ def main():
         trP = data.read_queue("q2_t1", "P", shards=obj_shards)
         trG = data.read_queue("q2_t1", "G", shards=obj_shards)
         filt = O.Objectness(a.objectness).fit(trP, O.best_overlaps(trP, trG, 20)[0] >= 0.5, sizes, data.prep)
+        if filt.model is not None:
+            np.savez(os.path.join(run_dir, "objectness.npz"), mu=filt.model.mu, sd=filt.model.sd,
+                     w=filt.model.w, b=filt.model.b)
         del trP, trG
-        cal_p = data.read_queue("q1_val", "P")
-        obj_cal = filt.score(cal_p, sizes, data.prep)
+        if not a.fixed_alpha or a.obj_keep < 1:
+            cal_p = data.read_queue("q1_val", "P")
+            obj_cal = filt.score(cal_p, sizes, data.prep)
         obj_test = filt.score(test_p, sizes, data.prep)
         log.info(f"objectness filter '{a.objectness}' fit and applied in {time.time() - t1:.0f}s")
     obj_thr = {}
@@ -246,14 +285,18 @@ def main():
     cal_imageset = None
     if obj_test is not None:
         # calibration images get evaluated too, so the objectness weight can be chosen without looking at test results
-        cal_imageset, n_cal_images, _ = eval_image_list(os.path.join(C.SPLITS, "all_task_val.txt"), cal_p["image_id"], run_dir,
+        if not a.fixed_alpha:
+            cal_imageset, n_cal_images, _ = eval_image_list(os.path.join(C.SPLITS, "all_task_val.txt"), cal_p["image_id"], run_dir,
                                                         "cal_images.txt")
-        obj_test_p, obj_cal_p = filt.prob(obj_test), filt.prob(obj_cal)
+            obj_cal_p = filt.prob(obj_cal)
+        obj_test_p = filt.prob(obj_test)
 
     def proposal_masks(t):
         """Test and calibration proposals that pass the objectness filter after task t (all of them without a filter)."""
         if obj_test is None:
             return np.ones(len(test_p["image_id"]), bool), None, None
+        if a.obj_keep >= 1:
+            return np.ones(len(obj_test), bool), np.ones(len(obj_cal), bool) if obj_cal is not None else None, -np.inf
         if t not in obj_thr:
             seen_obj = O.best_overlaps(cal_p, val, 20 * (t + 1))[0] >= 0.5
             obj_thr[t] = O.keep_threshold(obj_cal, seen_obj, a.obj_keep)
@@ -271,6 +314,10 @@ def main():
         folds = [factory(f"_fold{f}") for f in range(a.heldout_folds)] if a.threshold == "heldout" or rule_list else []
         for t in range(a.tasks):
             X, y = sets[t]
+            if limits and getattr(m, "mode", None) == "replay":
+                m.name = "linear_replay_matched"
+                for head in [m] + folds:
+                    head.budget = limits[t]
             t1 = time.time()
             m.learn(t, data.prep(X), y)
             learn_sec = time.time() - t1
@@ -342,7 +389,8 @@ def main():
                         cal = {"cal_known_map50": rc["known_map50"], "cal_images": n_cal_images}
                     shares = th["shares"]
                     row = {"method": m.name, "task": t + 1, "n_known": n_seen, "learn_boxes": len(y),
-                           "learn_sec": round(learn_sec, 2),
+                           "seed": a.seed, "kf_q": getattr(m, "q", None), "replay_budget": getattr(m, "budget", None),
+                           "scale": th["scale"], "learn_sec": round(learn_sec, 2),
                            "bytes": B.count_bytes(m.parts()),
                            "bytes_with_deltas": B.count_bytes(m.parts_with_deltas()) if hasattr(m, "parts_with_deltas") else None,
                            "n_keyframes": m.info["keyframes"] if getattr(m, "info", None) else None,
@@ -354,12 +402,21 @@ def main():
                            "nms": a.nms,
                            "objectness": a.objectness, "obj_keep": a.obj_keep if obj_test is not None else None,
                            "obj_threshold": thr, "obj_alpha": alpha if obj_test is not None else None,
+                           "proposals": int(keep.sum()), "detections": sum(len(d[2]) for d in dets.values()),
+                           "unknown_detections": sum(int((d[2] == C.UNKNOWN).sum()) for d in dets.values()),
                            "proposals_kept": float(keep.mean()),
                            "eval_images": n_eval_images, "list_images": n_list_images, "dedupe": a.dedupe,
                            **{k: v for k, v in res.items() if k not in ("task", "n_known", "per_class_ap50")}, **cal,
                            "cal_gt_acc_seen": closed_set_acc(Sv, yv, np.ones(len(yv), bool)),
                            "gt_acc_seen": closed_set_acc(Sg, gy, gd & (gy < n_seen)),
                            "gt_acc_task1": closed_set_acc(Sg, gy, gd & (gy < 20))}
+                    row["total_bytes"] = row["bytes"] + th["rule_bytes"]
+                    if isinstance(m, KF.KeyframeMemory):
+                        row.update(m.checkpoint_bytes(th["rule"]))
+                        row["total_bytes_with_deltas"] = row["bytes_with_deltas"] + th["rule_bytes"]
+                    if n_seen == M.N_CLASSES:
+                        for key in ("unknown_ap50", "u_recall", "a_ose", "wi"):
+                            row[key] = None
                     if hasattr(m, "eps"):
                         row["slda_eps"] = m.eps
                     if hasattr(m, "wd"):
@@ -376,7 +433,7 @@ def main():
                     runlog.write_metrics(run_dir, per_class, "per_class.csv")
                     extra = f"  alpha {alpha:g}  cal known mAP {cal['cal_known_map50']:.2f}" if cal else ""
                     log.info(f"{m.name} task {t + 1} rule {th['rule']}:{extra}  known mAP {row['known_map50']:.2f}  "
-                             f"U-Recall {row['u_recall']:.2f}  A-OSE {row['a_ose']}  WI {row['wi']:.4f}  bytes {row['bytes']}  "
+                             f"U-Recall {row['u_recall']}  A-OSE {row['a_ose']}  WI {row['wi']}  bytes {row['total_bytes']}  "
                              f"learn {learn_sec:.1f}s")
     log.info(f"done in {time.time() - t0:.0f}s; results in {run_dir}")
 

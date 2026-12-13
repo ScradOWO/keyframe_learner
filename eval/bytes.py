@@ -77,17 +77,19 @@ def replay_parts(n_classes, n_exemplars, d=768):
 
 
 def keyframe_parts(n_keyframes, d, r, n_deltas=0, shared_basis_dim=None, n_directions=None, delta_floats=None):
-    """Keyframe memory. Per keyframe: anchor (d), r directions (r*d), r variances, residual variance, label (1 byte).
+    """Keyframe memory. Per keyframe: anchor (d), r directions (r*d), r variances, residual variance, label, rank and membership count.
     P-frame deltas are r numbers each; pass n_deltas=0 for the memory after deltas are dropped (what inference needs).
     With a shared PCA object space of dimension K, pass d=K and shared_basis_dim=K_full_dim * K for the basis once.
     When keyframes have different numbers of directions, pass the exact totals: n_directions (summed over keyframes)
     and delta_floats (coefficients summed over all compressed members); r is then ignored."""
     dirs = n_keyframes * r if n_directions is None else n_directions
     parts = {"anchors": Floats(n_keyframes * d), "directions": Floats(dirs * d),
-             "variances": Floats(n_keyframes + dirs), "labels": Ints(n_keyframes, 1)}
+             "variances": Floats(n_keyframes + dirs), "labels": Ints(n_keyframes, 1),
+             "ranks": Ints(n_keyframes, 4), "members": Ints(n_keyframes, 8)}
     deltas = n_deltas * r if delta_floats is None else delta_floats
     if deltas:
         parts["deltas"] = Floats(deltas)
     if shared_basis_dim:
         parts["object_space_basis"] = Floats(shared_basis_dim)
+        parts["off_space_variance"] = Floats(1)
     return parts
