@@ -18,6 +18,37 @@ The command runs K=768 q=4, K=256 q=16 and the six baselines over all four tasks
 
 The final audit requires the exact published test list, including repeated IDs. Share `results/full_test/tables/study.csv` and `results/full_test/tables/coverage.csv`. The original pilot training and calibration subsets remain fixed. Describe this as **full test coverage with partial training**.
 
+### Modal extraction and full-test evaluation
+
+Use a clean checkout of the study code, the release build of `memory/target/release/kfmem`, and an initialized `datasets/ore_full_test` with the pilot queues and complete evaluation annotations. Stop the local runner first. The existing snapshot in `results/modal` and volume `keyframe-ore-test-v1` belong together. Keep them for resume. Only run the following setup for a new, empty volume.
+
+```bash
+.venv/bin/python -B pipeline/modal_cache.py snapshot
+modal volume create keyframe-ore-test-v1
+modal volume put keyframe-ore-test-v1 results/modal/prior.zip /prior.zip
+modal run experiments/modal_study.py::stage
+modal run experiments/modal_study.py::extract_batches
+```
+
+The first batch measures H100 throughput and counts toward extraction. Check remaining credits and the workspace spending limit before starting or resuming. Each extraction launch permits up to ten H100s for 25 minutes per call. Timeouts limit runtime and cannot enforce a billing cap. To monitor, use `modal app logs -f APP_ID` with the ID printed by each command.
+
+```bash
+modal run --detach experiments/modal_study.py::extend
+modal run --detach experiments/modal_study.py::evaluate --commit "$(git rev-parse HEAD)"
+```
+
+The second command can start in another terminal during extraction. It waits up to 25 minutes for all checkpoints. Extraction skips completed batches of 25. Evaluation skips completed runs, uses the reference for each seed's replay budget, and checks every published test line. Each command can resume independently after a stopped run. Use a separate volume for changed inputs or methods.
+
+After both finish, retrieve the original masks and features plus the audited tables and checkpoints into fresh output paths. The merge checks the local cache configuration, IDs, dimensions, labels and feature rows. It preserves completed images.
+
+```bash
+modal volume get keyframe-ore-test-v1 /parts results/modal/parts
+.venv/bin/python -B pipeline/modal_cache.py merge
+modal volume get keyframe-ore-test-v1 /full_test.zip results/modal/full_test.zip
+.venv/bin/python -B -m zipfile -e results/modal/full_test.zip results/modal/full_test
+.venv/bin/python -B experiments/local_tables.py results/modal/full_test --full-test
+```
+
 ### Optional Colab T4 extraction
 
 Stop the local job with Ctrl+C. From the project root run `.venv/bin/python -B pipeline/colab_test.py make`. Upload only `results/colab/Keyframe_T4.ipynb` to Colab. It includes extraction code and public annotation records for the currently missing images. Choose Python 3, T4 GPU, Latest and Run all. The worker fetches the original image archives, checks their hashes and uses the same model revisions and extraction settings. GPU and runtime differences can still affect numerical results.

@@ -22,7 +22,8 @@ def git_commit():
         dirty = subprocess.run(["git", "-C", REPO, "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True).stdout.strip()
         return h + ("+dirty" if dirty else "")
     except (subprocess.CalledProcessError, FileNotFoundError):
-        return "no-git"
+        # A Modal worker receives the selected source files without the Git directory.
+        return os.environ.get("KF_GIT_COMMIT", "no-git")
 
 
 def start_run(name, config, seed):

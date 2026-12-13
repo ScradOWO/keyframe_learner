@@ -131,11 +131,11 @@ def install(z, base, rec):
     return True
 
 
-def merge(pending):
+def merge(pending, folder=OUT):
     """Reject concurrent local extraction and never overwrite an already completed image."""
-    archives = sorted(OUT.glob("keyframe-*.zip"))
+    archives = sorted(folder.glob("keyframe-*.zip"))
     if not archives:
-        raise SystemExit(f"Save the downloaded keyframe-*.zip files in {OUT} first")
+        raise SystemExit(f"Save the downloaded keyframe-*.zip files in {folder} first")
     config = json.loads((QUEUE / "config.json").read_text())
     remaining = {base.name: (base, rec) for base, rec in pending}
     for path in archives:

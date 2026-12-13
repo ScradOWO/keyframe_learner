@@ -17,11 +17,38 @@ import local_pilot as pilot
 import extend_test
 import colab_test
 import colab_worker
+import modal_cache
 import run_baselines as run
 import summarize
 
 
 class LocalStudy(unittest.TestCase):
+    def test_modal_snapshot(self):
+        """Upload only the project index and complete shards, keeping the pending IDs stable."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            index = root / "data/index"
+            index.mkdir(parents=True)
+            (index / "images.jsonl").write_text("{}\n")
+            (index / "private.json").write_text("{}")
+            for q in ("q0_test", "q1_val", "q2_t1", "q3_coco"):
+                colab_worker.extract.check_config(str(root / "cache" / q), 50)
+            queue = root / "cache/q0_test"
+            for suffix in colab_worker.PARTS:
+                (queue / ("000000" + suffix)).touch()
+            (queue / "000001.feat.f16").touch()
+            pending = [(queue / "000001", {"id": "000015"})]
+            with patch.multiple(modal_cache, TARGET=root, OUT=root):
+                modal_cache.snapshot(pending)
+                with self.assertRaises(SystemExit):
+                    modal_cache.snapshot(pending)
+            self.assertEqual(json.loads((root / "jobs.json").read_text()), [["000001", {"id": "000015"}]])
+            with zipfile.ZipFile(root / "prior.zip") as z:
+                self.assertEqual(len(z.namelist()), 9)
+                self.assertIn("cache/q0_test/000000.done", z.namelist())
+                self.assertNotIn("cache/q0_test/000001.feat.f16", z.namelist())
+                self.assertNotIn("data/index/private.json", z.namelist())
+
     def test_colab_checkpoint_roundtrip(self):
         """An imported image must match the assigned ID, GT, dimensions and local cache format."""
         with tempfile.TemporaryDirectory() as tmp:
