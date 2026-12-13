@@ -42,7 +42,7 @@ The second command can start in another terminal during extraction. It waits up 
 After both finish, retrieve the original masks and features plus the audited tables and checkpoints into fresh output paths. The merge checks the local cache configuration, IDs, dimensions, labels and feature rows. It preserves completed images.
 
 ```bash
-modal volume get keyframe-ore-test-v1 /parts results/modal/parts
+modal volume get keyframe-ore-test-v1 /parts results/modal/
 .venv/bin/python -B pipeline/modal_cache.py merge
 modal volume get keyframe-ore-test-v1 /full_test.zip results/modal/full_test.zip
 .venv/bin/python -B -m zipfile -e results/modal/full_test.zip results/modal/full_test
