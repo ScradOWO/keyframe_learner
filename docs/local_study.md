@@ -10,6 +10,14 @@ Use the checked-in [ORE lists](../eval/splits/ore_m_owodb/) at the recorded upst
 
 The test set is the intersection of the published list and the earlier local SAM cache. Keep the original order and duplicate entries. See `coverage.csv`. Some test photos appeared in older pilot calibration work. The new calibration split is disjoint, but this is an exploratory evaluation. The subset and omitted VOC 2012 data preclude a full benchmark claim.
 
+## Extend evaluation to every published test image
+
+From the repository root run `bash experiments/full_test.sh` on the local CUDA machine. It reads the existing pilot, local JPEGs and offline weights. Keep the terminal open. The new cache lives in `datasets/ore_full_test`. It keeps the original 45 test shards and appends one shard per additional image in sorted ID order. The extraction bar counts the 6,871 additional images and displays the remaining extraction time. For a second terminal use `tail -f results/full_test/progress.log` to see milestones every 50 images and per-task results.
+
+The command runs K=768 q=4, K=256 q=16 and the six baselines over all four tasks. The two memories and linear methods use seeds 0, 1 and 2. Class means, streaming LDA and 1-NN run once. Replay uses the reference budget. The runner skips saved images and completed jobs on restart. An interrupted evaluation job restarts from task one. Only one runner can hold the lock at a time.
+
+The final audit requires the exact published test list, including repeated IDs. Share `results/full_test/tables/study.csv` and `results/full_test/tables/coverage.csv`. The original pilot training and calibration subsets remain fixed. Describe this as **full test coverage with partial training**.
+
 ## Reproduce locally
 
 Run from the repository root using the existing project environment. Use a fresh results directory when rerunning. The recorded runs are in `results/local`. The scripts read frozen model weights offline for extraction and the demo. Model files must already be available in the Hugging Face cache.

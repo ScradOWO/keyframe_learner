@@ -59,10 +59,10 @@ def voc_record(image_id):
     return os.path.join("VOCdevkit", year, "JPEGImages", image_id + ".jpg"), w, h, gt, xml_path
 
 
-def load_coco(needed):
+def load_coco(needed, splits=("train2017", "val2017")):
     """Images and annotations for the needed COCO ids, from instances_{train,val}2017.json."""
     info, anns = {}, {}
-    for split in ("train2017", "val2017"):
+    for split in splits:
         js = json.load(open(os.path.join(C.RAW, "coco", "annotations", f"instances_{split}.json")))
         names = {c["id"]: c["name"] for c in js["categories"]}
         for im in js["images"]:

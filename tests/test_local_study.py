@@ -12,11 +12,38 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / d) for d in ("baselines", "pipeline", "experiments")]
 import local_pilot as pilot
+import extend_test
 import run_baselines as run
 import summarize
 
 
 class LocalStudy(unittest.TestCase):
+    def test_full_test_reserves_training_and_calibration(self):
+        """Expand only the published test IDs, without reusing non-test records."""
+        records = [dict(id="a", roles=["test"]), dict(id="b", roles=["val"]), dict(id="c", roles=["t1_train"])]
+        missing = extend_test.missing_test_ids
+        self.assertEqual(missing({"a", "d"}, records, ["a"]), ["d"])
+        for bad in ("b", "c"):
+            with self.assertRaises(ValueError):
+                missing({"a", bad}, records, ["a"])
+        for wrong in ([], ["a", "a"], ["d"]):
+            with self.assertRaises(ValueError):
+                missing({"a", "d"}, records, wrong)
+
+    def test_full_test_resume(self):
+        """An interrupted image can restart. A mismatched or truncated completed image must fail."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "000045"
+            self.assertFalse(extend_test.completed(base, "a"))
+            feats = np.ones((1, pilot.C.FEAT_DIM), np.float16)
+            extend_test.extract.write_shard(str(base), [["a", "P"]], feats, ["{}"], {"ids": ["a"], "rows": 1})
+            self.assertTrue(extend_test.completed(base, "a"))
+            with self.assertRaises(ValueError):
+                extend_test.completed(base, "b")
+            base.with_suffix(".feat.f16").write_bytes(b"")
+            with self.assertRaises(ValueError):
+                extend_test.completed(base, "a")
+
     def test_selection_excludes_published_test_and_validation(self):
         """Training roles may overlap each other but never evaluation or calibration."""
         roles, test = pilot.selection()

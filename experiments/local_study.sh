@@ -4,8 +4,15 @@
 set -euo pipefail
 export KF_ROOT="$PWD/datasets/ore_pilot" KF_RESULTS="${KF_RESULTS:-$PWD/results/local}"
 export OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
+test_shards=45
+extra=()
+if [[ ${3:-} == --full-test ]]; then
+    export KF_ROOT="$PWD/datasets/ore_full_test" KF_RESULTS="$PWD/results/full_test"
+    test_shards=$((45 + 6871))
+    extra=(--require-full-test)
+fi
 mkdir -p "$KF_RESULTS"
-for entry in q2_t1:95 q1_val:27 q0_test:45 q3_coco:72; do
+for entry in q2_t1:95 q1_val:27 q0_test:"$test_shards" q3_coco:72; do
     files=("$KF_ROOT/cache/${entry%:*}"/*.done)
     if [[ ${#files[@]} != "${entry#*:}" ]]; then echo "Incomplete cache $entry" >&2; exit 1; fi
 done
@@ -14,7 +21,7 @@ run_model() {
     local name=$1 methods=$2 alpha=$3
     shift 3
     .venv/bin/python baselines/run_baselines.py --methods "$methods" --objectness geom+feat --obj-train-shards 95 \
-        --obj-keep 1 --obj-alpha "$alpha" --fixed-alpha --kf-K 256 --tasks 4 --name "$name" --seed "$seed" "$@"
+        --obj-keep 1 --obj-alpha "$alpha" --fixed-alpha --kf-K 256 --tasks 4 --name "$name" --seed "$seed" "${extra[@]}" "$@"
 }
 # Independent jobs may be launched separately. A replay job needs its own seed's finished reference first.
 seed=${2:-0}
@@ -24,6 +31,7 @@ case "$1" in
     knn) run_model knn knn 0.5,1 ;;
     linear)
         refs=("$KF_RESULTS"/*_ref_s"$seed"/metrics.csv)
+        if [[ ${3:-} == --full-test ]]; then refs=("${refs[-1]}"); fi
         [[ ${#refs[@]} == 1 ]] || { echo "Expected one reference run per seed" >&2; exit 1; }
         run_model linear linear_joint,linear_ft,linear_replay 0.5,1 --match-replay "${refs[0]}" ;;
     K32|K64) run_model "$1" keyframe 0.5 --kf-K "${1#K}" ;;

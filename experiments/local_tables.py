@@ -17,6 +17,7 @@ from summarize import latest
 from pick_config import rows_of
 
 DESIGN = dict(ref=3, simple=1, knn=1, linear=3, K32=3, K64=3, one=3, q4=3, q8=3, fullwidth=3, rules=3)
+FULL_TEST = {k: DESIGN[k] for k in ("ref", "fullwidth", "simple", "knn", "linear")}
 FIELDS = ("known_map50", "prev_map50", "curr_map50", "u_recall", "unknown_ap50", "a_ose", "wi",
           "total_bytes", "total_bytes_with_deltas", "checkpoint_bytes", "checkpoint_bytes_with_deltas",
           "gt_acc_seen", "gt_acc_task1", "n_keyframes", "unknown_detections", "t1_map", "loss", "replay_budget",
@@ -31,11 +32,11 @@ def write(path, rows):
         w.writerows(rows)
 
 
-def aggregate(runs):
+def aggregate(runs, design=DESIGN):
     """Validate paired splits and average only within the same method, rule, task and alpha."""
     groups = defaultdict(list)
     manifest, split, budgets = [], None, {}
-    for name, seeds in DESIGN.items():
+    for name, seeds in design.items():
         for seed in range(seeds):
             path = latest(runs, name, seed)
             if not path:
@@ -73,7 +74,7 @@ def aggregate(runs):
                 groups[key].append(r)
     table = []
     for (name, method, rule, alpha, t), rows in groups.items():
-        if sorted(r["seed"] for r in rows) != list(range(DESIGN[name])):
+        if sorted(r["seed"] for r in rows) != list(range(design[name])):
             raise ValueError(f"missing or duplicate replicate in {name}")
         out = dict(experiment=name, method=method, rule=rule, alpha=alpha, task=t, seeds=len(rows))
         for k in FIELDS:
@@ -85,7 +86,7 @@ def aggregate(runs):
                 if len(values) > 1:
                     out[k+"_sd"] = stats.stdev(values)
         table.append(out)
-    if len(table) != 92 or any({row["task"] for row in table if row["experiment"] == n} != {1, 2, 3, 4} for n in DESIGN):
+    if any({row["task"] for row in table if row["experiment"] == n} != {1, 2, 3, 4} for n in design):
         raise ValueError("incomplete study design")
     return table, manifest
 
@@ -100,8 +101,11 @@ def main():
     """Make one row per result cell and one cost summary per method."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("runs", type=Path)
+    ap.add_argument("--full-test", action="store_true", help="require the entire ORE list for both memories and six baselines")
     a = ap.parse_args()
-    table, manifest = aggregate(a.runs)
+    table, manifest = aggregate(a.runs, FULL_TEST if a.full_test else DESIGN)
+    if len(table) != (60 if a.full_test else 92):
+        raise ValueError("unexpected number of result cells")
     out = a.runs / "tables"
     out.mkdir(exist_ok=True)
     published = (Path(C.SPLITS) / "all_task_test.txt").read_text().split()
@@ -112,6 +116,18 @@ def main():
     coverage = [dict(published_unique=len(set(published)), published_lines=len(published),
           evaluated_unique=len(set_ids), evaluated_lines=len(ids), voc07=sum(C.image_source(i)=="voc07" for i in set_ids),
           coco=sum(C.image_source(i)=="coco" for i in set_ids))]
+    if a.full_test:
+        if ids != published:
+            raise ValueError("Full test set required, including repeated IDs")
+        write(out / "study.csv", table)
+        write(out / "coverage.csv", coverage)
+        write(out / "runs.csv", manifest)
+        print(f"Full test / pilot training. {len(set_ids):,} images, {len(manifest)} runs. Results in {out}")
+        print(f"{'Task 4, alpha 0.5':<30} {'mAP50':>8} {'MB':>8} {'T1 loss':>9}")
+        for r in table:
+            if r["task"] == 4 and r["alpha"] == .5:
+                print(f"{r['method']:<30} {r['known_map50']:8.2f} {r['total_bytes']/1e6:8.3f} {r['loss']:9.2f}")
+        return
     run = latest(a.runs, "add_cost", 0)
     if not run:
         raise ValueError("missing seed-zero class cost run")

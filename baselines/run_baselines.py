@@ -43,9 +43,13 @@ import runlog  # noqa: E402
 ALL_METHODS = ["ncm", "slda", "knn", "linear_joint", "linear_ft", "linear_replay"]
 
 
-def chunked_scores(m, feat, chunk=16384):
+def chunked_scores(m, feat, chunk=16384, progress=None):
     """Scores of float16 cache rows, prepped and scored in chunks to bound memory."""
-    out = [m.scores(data.prep(feat[i:i + chunk])) for i in range(0, len(feat), chunk)]
+    chunks = range(0, len(feat), chunk)
+    if progress:
+        from tqdm import tqdm
+        chunks = tqdm(chunks, desc=progress, unit="batch", dynamic_ncols=True)
+    out = [m.scores(data.prep(feat[i:i + chunk])) for i in chunks]
     return np.concatenate(out) if out else np.zeros((0, M.N_CLASSES), np.float32)
 
 
@@ -154,6 +158,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default=None)
     ap.add_argument("--test-list", default="all_task_test", help="image list in eval/splits/ore_m_owodb")
+    ap.add_argument("--require-full-test", action="store_true", help="fail on a partial test cache and show scoring progress")
     ap.add_argument("--dedupe", action="store_true", help="count each test image once (see docs/eval_protocol.md)")
     ap.add_argument("--max-test-shards", type=int, default=None, help="smoke runs: read only test shards numbered below N")
     ap.add_argument("--max-train-shards", type=int, default=None, help="smoke runs: read only this many shards per training queue")
@@ -227,6 +232,8 @@ def main():
     # An image with GT but zero SAM boxes must still count against recall.
     cached = set(test_p["image_id"]) | set(test_g["image_id"])
     imageset, n_eval_images, n_list_images = eval_image_list(os.path.join(C.SPLITS, a.test_list + ".txt"), cached, run_dir)
+    if a.require_full_test and n_eval_images != n_list_images:
+        sys.exit(f"Incomplete test coverage: {n_eval_images}/{n_list_images} unique images")
     with open(imageset) as f:
         included = set(f.read().split())
     if included != cached:
@@ -340,7 +347,8 @@ def main():
             ext_v = ext_scores(m, Xv) if rule_list else {"S": m.scores(Xv)}
             Sv = ext_v["S"]
             keep, keep_cal, thr = proposal_masks(t)
-            score_rows = chunked_ext if rule_list else (lambda mm, ff: {"S": chunked_scores(mm, ff)})
+            progress = f"{m.name} task {t+1}/{a.tasks}" if a.require_full_test else None
+            score_rows = chunked_ext if rule_list else (lambda mm, ff: {"S": chunked_scores(mm, ff, progress=progress)})
             E = score_rows(m, test_p["feat"][keep])
             E_cal = score_rows(m, cal_p["feat"][keep_cal]) if cal_imageset else None
             Sg = chunked_scores(m, test_g["feat"])
@@ -377,6 +385,8 @@ def main():
             # section: evaluate every rule at every objectness weight, on test and on calibration images
             for th in ths:
                 for alpha in alphas:
+                    if progress:
+                        log.info(f"{progress}  NMS and ORE evaluation  alpha={alpha}")
                     dets = detect.make_detections_nv(test_p["image_id"][keep], test_p["box"][keep], th["lab"], th["nv"],
                                                      th["scale"], a.nms, obj=obj_test_p[keep] if obj_test is not None else None,
                                                      alpha=alpha)
