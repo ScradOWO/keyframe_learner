@@ -18,6 +18,14 @@ The command runs K=768 q=4, K=256 q=16 and the six baselines over all four tasks
 
 The final audit requires the exact published test list, including repeated IDs. Share `results/full_test/tables/study.csv` and `results/full_test/tables/coverage.csv`. The original pilot training and calibration subsets remain fixed. Describe this as **full test coverage with partial training**.
 
+### Optional Colab T4 extraction
+
+Stop the local job with Ctrl+C. From the project root run `.venv/bin/python -B pipeline/colab_test.py make`. Upload only `results/colab/Keyframe_T4.ipynb` to Colab. It includes extraction code and public annotation records for the currently missing images. Choose Python 3, T4 GPU, Latest and Run all. The worker fetches the original image archives, checks their hashes and uses the same model revisions and extraction settings. GPU and runtime differences can still affect numerical results.
+
+Allow the browser to download ZIPs every 250 images. Keep the tab open and verify the downloads before leaving the runtime. Save the completed ZIPs intact in `results/colab/`. If a download is missed, use the Colab Files pane under `/content/keyframe/output`. No Drive mount is used. Rerunning the final cell reuses completed images in the same runtime.
+
+Run `.venv/bin/python -B pipeline/colab_test.py merge` locally to import saved ZIPs. This skips completed images, checks the returned records and refreshes the notebook for any remaining work. After losing a session, upload that refreshed notebook or run `bash experiments/full_test.sh` to finish locally. When all images are present, that same shell command goes straight to the four-task comparisons after checking coverage.
+
 ## Reproduce locally
 
 Run from the repository root using the existing project environment. Use a fresh results directory when rerunning. The recorded runs are in `results/local`. The scripts read frozen model weights offline for extraction and the demo. Model files must already be available in the Hugging Face cache.

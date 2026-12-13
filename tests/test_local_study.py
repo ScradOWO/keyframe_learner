@@ -1,9 +1,11 @@
 """Regression checks for the local ORE pilot and reporting.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+import json
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,11 +15,36 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / d) for d in ("baselines", "pipeline", "experiments")]
 import local_pilot as pilot
 import extend_test
+import colab_test
+import colab_worker
 import run_baselines as run
 import summarize
 
 
 class LocalStudy(unittest.TestCase):
+    def test_colab_checkpoint_roundtrip(self):
+        """An imported image must match the assigned ID, GT, dimensions and local cache format."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "source"
+            key = "000045"
+            rec = dict(id="000001", w=40, h=50, gt=[dict(cls=1, difficult=0, box=[0, 0, 30, 40])])
+            colab_worker.extract.check_config(str(folder), 50)
+            rows = [[rec["id"], "G", 1, 0, 0, 0, 30, 40, -1, -1, -1]]
+            masks = [json.dumps(dict(id=rec["id"], w=40, h=50, rle=[]))]
+            colab_worker.extract.write_shard(str(folder / key), rows, np.ones((1, 768)), masks,
+                                             dict(ids=[rec["id"]], rows=1))
+            dest = Path(tmp) / key
+            with zipfile.ZipFile(colab_worker.checkpoint(folder, [key])) as z:
+                with self.assertRaises(ValueError):
+                    colab_test.install(z, dest, dict(rec, id="000002"))
+                self.assertFalse(dest.with_suffix(".done").exists())
+                self.assertTrue(colab_test.install(z, dest, rec))
+                self.assertFalse(colab_test.install(z, dest, rec))
+                for ext in colab_worker.PARTS:
+                    self.assertEqual(dest.with_suffix(ext).read_bytes(), (folder / (key + ext)).read_bytes())
+            notebook = colab_test.notebook([(key, rec)])
+            self.assertEqual(len(notebook["cells"]), 4)
+
     def test_full_test_reserves_training_and_calibration(self):
         """Expand only the published test IDs, without reusing non-test records."""
         records = [dict(id="a", roles=["test"]), dict(id="b", roles=["val"]), dict(id="c", roles=["t1_train"])]

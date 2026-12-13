@@ -22,14 +22,17 @@ def missing_test_ids(test, records, cached):
     return sorted(test - pilot)
 
 
-def prepare(root):
-    """Copy once so the pilot stays usable, then build only the additional test records."""
+def prepare(root, *, read_only=False):
+    """Build additional test records, or snapshot pending work without disturbing a live run."""
     if not root.exists():
+        if read_only:
+            raise FileNotFoundError(root)
         staging = root.with_suffix(".partial")
         shutil.copytree(PILOT, staging, dirs_exist_ok=True)
         staging.rename(root)
     q = root / "cache/q0_test"
-    extract.check_config(str(q), 50)
+    if not read_only:
+        extract.check_config(str(q), 50)
     with (PILOT / "data/index/images.jsonl").open() as f:
         records = [json.loads(line) for line in f]
     original = sorted((PILOT / "cache/q0_test").glob("*.done"))
@@ -54,7 +57,7 @@ def prepare(root):
         if not (ROOT / file).is_file():
             raise FileNotFoundError(ROOT / file)
         xml = out / "eval/Annotations" / (i + ".xml")
-        if not xml.is_file():
+        if not read_only and not xml.is_file():
             tmp = xml.with_suffix(".tmp")
             index.write_coco_xml(tmp, i, w, h, boxes)
             tmp.replace(xml)
@@ -64,6 +67,8 @@ def prepare(root):
         if not completed(base, i):
             pending.append((base, dict(rec, gt=boxes)))
     C.RAW = str(ROOT)
+    if read_only:
+        return pending, len(missing)
     tmp = out / "images.jsonl.tmp"
     with tmp.open("w") as f:
         for rec in records:
