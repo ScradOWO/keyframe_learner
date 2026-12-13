@@ -28,12 +28,14 @@ seed=${2:-0}
 case "$1" in
     ref) run_model ref keyframe 0.5,1 ;;
     simple) run_model simple ncm,slda 0.5,1 ;;
-    knn) run_model knn knn 0.5,1 ;;
-    linear)
+    knn|ncm|slda|linear_joint|linear_ft) run_model "$1" "$1" 0.5,1 ;;
+    linear|linear_replay)
         refs=("$KF_RESULTS"/*_ref_s"$seed"/metrics.csv)
         if [[ ${3:-} == --full-test ]]; then refs=("${refs[-1]}"); fi
         [[ ${#refs[@]} == 1 ]] || { echo "Expected one reference run per seed" >&2; exit 1; }
-        run_model linear linear_joint,linear_ft,linear_replay 0.5,1 --match-replay "${refs[0]}" ;;
+        methods=linear_replay
+        if [[ $1 == linear ]]; then methods=linear_joint,linear_ft,linear_replay; fi
+        run_model "$1" "$methods" 0.5,1 --match-replay "${refs[0]}" ;;
     K32|K64) run_model "$1" keyframe 0.5 --kf-K "${1#K}" ;;
     one) run_model one keyframe 0.5 --kf-growth one ;;
     q4|q8) run_model "$1" keyframe 0.5 --kf-q "${1#q}" ;;
@@ -41,5 +43,5 @@ case "$1" in
     rules) run_model rules keyframe 0.5 --rules raw:hmean,margin:hmean,null:hmean ;;
     cost) .venv/bin/python experiments/add_class_cost.py --local-study \
         --kf-run "$KF_RESULTS"/*_ref_s0 --base-run "$KF_RESULTS"/*_linear_s0 ;;
-    *) echo "Choose ref, simple, knn, linear, K32, K64, one, q4, q8, fullwidth, rules or cost" >&2; exit 1 ;;
+    *) echo "Choose ref, simple, ncm, slda, knn, linear, linear_joint, linear_ft, linear_replay, K32, K64, one, q4, q8, fullwidth, rules or cost" >&2; exit 1 ;;
 esac

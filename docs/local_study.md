@@ -37,7 +37,7 @@ modal run --detach experiments/modal_study.py::extend
 modal run --detach experiments/modal_study.py::evaluate --commit "$(git rev-parse HEAD)"
 ```
 
-The second command can start in another terminal during extraction. It waits up to 25 minutes for all checkpoints. Extraction skips completed batches of 25. Evaluation skips completed runs, uses the reference for each seed's replay budget, and checks every published test line. Each command can resume independently after a stopped run. Use a separate volume for changed inputs or methods.
+The second command can start in another terminal during extraction. It waits up to 25 minutes for all checkpoints. Extraction skips completed batches of 25. Modal schedules 18 runs by separating NCM, SLDA and the three linear methods. Only replay waits for the matching seed's reference budget. The local runner groups these methods into 11 runs. Both produce the same 60 comparison cells and check every published test line. Each command skips completed work on resume. Use a separate volume for changed inputs or methods.
 
 After both finish, retrieve the original masks and features plus the audited tables and checkpoints into fresh output paths. The merge checks the local cache configuration, IDs, dimensions, labels and feature rows. It preserves completed images.
 

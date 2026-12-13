@@ -194,7 +194,7 @@ def run_one(name, seed, commit):
     if not binary.exists():
         shutil.copyfile(workdir / "memory/target/release/kfmem", binary)
         binary.chmod(0o755)
-    if name == "linear":
+    if name == "linear_replay":
         volume.reload()
         with zipfile.ZipFile(data / f"runs/ref-{seed}.zip") as z:
             z.extractall(runs)
@@ -217,13 +217,13 @@ resources = dict(image=eval_image, volumes=mount, cpu=(3, 4), memory=(12288, 245
                  timeout=2400, retries=0, scaledown_window=2)
 
 
-@app.function(**resources, max_containers=7)
+@app.function(**resources, max_containers=8)
 def cpu_job(name, seed, commit):
     """Evaluate either memory configuration or the two statistical baselines."""
     return run_one(name, seed, commit)
 
 
-@app.function(**resources, gpu="T4", max_containers=4)
+@app.function(**resources, gpu="T4", max_containers=10)
 def torch_job(name, seed, commit):
     """Run nearest neighbour or linear classification on the common features."""
     return run_one(name, seed, commit)
@@ -231,7 +231,7 @@ def torch_job(name, seed, commit):
 
 @app.function(image=eval_image, volumes=mount, memory=1024, timeout=6500, retries=0, scaledown_window=2)
 def evaluate(commit: str):
-    """Launch the eleven full-test jobs with each replay budget derived from its paired reference."""
+    """Run independent methods concurrently. Only replay needs its paired reference first."""
     import shutil
     import subprocess
     import zipfile
@@ -252,11 +252,13 @@ def evaluate(commit: str):
     volume.commit()
     refs = [cpu_job.spawn("ref", s, commit) for s in range(3)]
     others = [cpu_job.spawn("fullwidth", s, commit) for s in range(3)]
-    others += [cpu_job.spawn("simple", 0, commit), torch_job.spawn("knn", 0, commit)]
+    others += [cpu_job.spawn(name, 0, commit) for name in ("ncm", "slda")]
+    others.append(torch_job.spawn("knn", 0, commit))
+    others += [torch_job.spawn(name, s, commit) for name in ("linear_joint", "linear_ft") for s in range(3)]
     archives = []
     for seed, ref in enumerate(refs):
         archives.append(ref.get())
-        others.append(torch_job.spawn("linear", seed, commit))
+        others.append(torch_job.spawn("linear_replay", seed, commit))
     archives.extend(call.get() for call in others)
     volume.reload()
     for archive in archives:

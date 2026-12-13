@@ -18,6 +18,8 @@ from pick_config import rows_of
 
 DESIGN = dict(ref=3, simple=1, knn=1, linear=3, K32=3, K64=3, one=3, q4=3, q8=3, fullwidth=3, rules=3)
 FULL_TEST = {k: DESIGN[k] for k in ("ref", "fullwidth", "simple", "knn", "linear")}
+PARALLEL = dict(ref=3, fullwidth=3, ncm=1, slda=1, knn=1, linear_joint=3, linear_ft=3, linear_replay=3)
+GROUP = dict(ncm="simple", slda="simple", linear_joint="linear", linear_ft="linear", linear_replay="linear")
 FIELDS = ("known_map50", "prev_map50", "curr_map50", "u_recall", "unknown_ap50", "a_ose", "wi",
           "total_bytes", "total_bytes_with_deltas", "checkpoint_bytes", "checkpoint_bytes_with_deltas",
           "gt_acc_seen", "gt_acc_task1", "n_keyframes", "unknown_detections", "t1_map", "loss", "replay_budget",
@@ -55,6 +57,11 @@ def aggregate(runs, design=DESIGN):
                 aps[k][row["class"]] = float(row["ap50"])
             rows = rows_of(d)
             expected = {"linear":24, "simple":16, "ref":8, "knn":8, "rules":12}.get(name, 4)
+            if name in GROUP:
+                expected = 8
+                method = "linear_replay_matched" if name == "linear_replay" else name
+                if {r["method"] for r in rows} != {method}:
+                    raise ValueError(f"wrong method in {d}")
             if len(rows) != expected:
                 raise ValueError(f"{d} expected {expected} rows")
             for r in rows:
@@ -88,6 +95,8 @@ def aggregate(runs, design=DESIGN):
         table.append(out)
     if any({row["task"] for row in table if row["experiment"] == n} != {1, 2, 3, 4} for n in design):
         raise ValueError("incomplete study design")
+    for row in table:
+        row["experiment"] = GROUP.get(row["experiment"], row["experiment"])
     return table, manifest
 
 
@@ -103,7 +112,8 @@ def main():
     ap.add_argument("runs", type=Path)
     ap.add_argument("--full-test", action="store_true", help="require the entire ORE list for both memories and six baselines")
     a = ap.parse_args()
-    table, manifest = aggregate(a.runs, FULL_TEST if a.full_test else DESIGN)
+    full_design = PARALLEL if a.full_test and latest(a.runs, "linear_joint", 0) else FULL_TEST
+    table, manifest = aggregate(a.runs, full_design if a.full_test else DESIGN)
     if len(table) != (60 if a.full_test else 92):
         raise ValueError("unexpected number of result cells")
     out = a.runs / "tables"
