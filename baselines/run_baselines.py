@@ -33,6 +33,7 @@ import data  # noqa: E402
 import detect  # noqa: E402
 import keyframe as KF  # noqa: E402
 import methods as M  # noqa: E402
+import noise  # noqa: E402
 import objectness as O  # noqa: E402
 import bytes as B  # noqa: E402
 import owod_eval  # noqa: E402
@@ -154,6 +155,12 @@ def main():
                     help="keyframe memory: per-class offsets refit after each task, on pseudo-examples drawn from the "
                     "keyframes (pseudo, the default when the flag has no value) or on calibration boxes of seen classes (cal)")
     ap.add_argument("--kf-space-rows", type=int, default=200000, help="proposal rows sampled to fit the object space")
+    ap.add_argument("--label-noise", type=float, default=0.0,
+                    help="share of each task's learning boxes that are mislabelled or dropped (baselines/noise.py); "
+                         "test, calibration and proposals stay clean")
+    ap.add_argument("--noise-kind", default="uniform", choices=noise.KINDS,
+                    help="uniform: any other class of the task; nearest: the closest other class by class mean; missing: dropped")
+    ap.add_argument("--noise-seed", type=int, default=None, help="seed of the noise draw (default: --seed)")
     ap.add_argument("--name", default="baselines")
     a = ap.parse_args()
 
@@ -192,9 +199,20 @@ def main():
         json.dump(used, f)
     train_gt = {q: data.read_queue(q, "G", shards=used[q]) for q in train_queues}
     sets = [data.learning_set(train_gt[data.TASK_QUEUE[t]], roles, t) for t in range(a.tasks)]
+    noise_info = []
+    if a.label_noise > 0:
+        ns = a.seed if a.noise_seed is None else a.noise_seed
+        for t, (X, y) in enumerate(sets):
+            X, y, info = noise.corrupt_labels(X, y, data.task_classes(t), a.label_noise, a.noise_kind, ns * 1000 + t)
+            sets[t] = (X, y)
+            noise_info.append(info)
+        np.savez(os.path.join(run_dir, "label_noise_index.npz"), **{f"task{t + 1}": i["index"] for t, i in enumerate(noise_info)})
+        with open(os.path.join(run_dir, "label_noise.json"), "w") as f:
+            json.dump([{k: v for k, v in i.items() if k != "index"} for i in noise_info], f, indent=1)
     imageset, n_eval_images, n_list_images = eval_image_list(os.path.join(C.SPLITS, a.test_list + ".txt"), test_p["image_id"], run_dir)
     log.info(f"loaded in {time.time() - t0:.0f}s: {len(test_p['image_id'])} test proposals, {n_eval_images}/{n_list_images} "
-             f"test images, {len(val['image_id'])} calibration boxes, learning boxes per task {[len(s[1]) for s in sets]}")
+             f"test images, {len(val['image_id'])} calibration boxes, learning boxes per task {[len(s[1]) for s in sets]}"
+             + (f", label noise {a.label_noise:g} ({a.noise_kind}): {[i['corrupted'] for i in noise_info]} boxes per task" if noise_info else ""))
     for t, (X, y) in enumerate(sets):
         if len(y) == 0:
             sys.exit(f"task {t + 1} has no learning boxes in the cache yet")
@@ -342,6 +360,8 @@ def main():
                         cal = {"cal_known_map50": rc["known_map50"], "cal_images": n_cal_images}
                     shares = th["shares"]
                     row = {"method": m.name, "task": t + 1, "n_known": n_seen, "learn_boxes": len(y),
+                           "label_noise": a.label_noise, "noise_kind": a.noise_kind if noise_info else "none",
+                           "noise_rows": noise_info[t]["corrupted"] if noise_info else 0,
                            "learn_sec": round(learn_sec, 2),
                            "bytes": B.count_bytes(m.parts()),
                            "bytes_with_deltas": B.count_bytes(m.parts_with_deltas()) if hasattr(m, "parts_with_deltas") else None,
