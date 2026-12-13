@@ -1,0 +1,139 @@
+"""Audit and aggregate the local four-task study, preserving every ranking and seed.
+Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
+"""
+import argparse
+import csv
+import json
+import math
+import statistics as stats
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "pipeline"))
+import common as C
+from summarize import latest
+from pick_config import rows_of
+
+DESIGN = dict(ref=3, simple=1, knn=1, linear=3, K32=3, K64=3, one=3, q4=3, q8=3, fullwidth=3, rules=3)
+FIELDS = ("known_map50", "prev_map50", "curr_map50", "u_recall", "unknown_ap50", "a_ose", "wi",
+          "total_bytes", "total_bytes_with_deltas", "checkpoint_bytes", "checkpoint_bytes_with_deltas",
+          "gt_acc_seen", "gt_acc_task1", "n_keyframes", "unknown_detections", "t1_map", "loss", "replay_budget",
+          "learn_boxes", "eval_images", "list_images", "proposals", "unknown_per_image")
+
+
+def write(path, rows):
+    """Write a derived table with an explicit field order."""
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def aggregate(runs):
+    """Validate paired splits and average only within the same method, rule, task and alpha."""
+    groups = defaultdict(list)
+    manifest, split, budgets = [], None, {}
+    for name, seeds in DESIGN.items():
+        for seed in range(seeds):
+            path = latest(runs, name, seed)
+            if not path:
+                raise ValueError(f"missing {name} seed {seed}")
+            d = Path(path)
+            config = json.loads((d / "config.json").read_text())
+            current = (json.loads((d / "train_shards.json").read_text()), (d / "eval_images.txt").read_text())
+            if split is None:
+                split = current
+            if current != split or config["seed"] != seed or "done in " not in (d / "run.log").read_text():
+                raise ValueError(f"unpaired or incomplete run {d}")
+            manifest.append(dict(run=d.name, commit=config["git_commit"], seed=seed))
+            aps = defaultdict(dict)
+            for row in read_csv(d / "per_class.csv"):
+                k = (row["method"], row["threshold_rule"], float(row["obj_alpha"]), int(row["task"]))
+                aps[k][row["class"]] = float(row["ap50"])
+            rows = rows_of(d)
+            expected = {"linear":24, "simple":16, "ref":8, "knn":8, "rules":12}.get(name, 4)
+            if len(rows) != expected:
+                raise ValueError(f"{d} expected {expected} rows")
+            for r in rows:
+                method, rule, alpha, t = r["method"], r["threshold_rule"], r["obj_alpha"], int(r["task"])
+                if r["eval_images"] != len(set(current[1].split())) or r["seed"] != seed:
+                    raise ValueError(f"bad coverage or seed in {d}")
+                if name == "ref":
+                    budgets[seed, t] = r["total_bytes"]
+                if method == "linear_replay_matched" and not r["total_bytes"] <= r["replay_budget"] == budgets[seed,t]:
+                    raise ValueError(f"incorrect replay limit {d}")
+                def task_one(stage):
+                    """Compare the same twenty original classes after every task."""
+                    return stats.mean(aps[method, rule, alpha, stage][c] for c in C.VOC_CLASSES)
+                r.update(t1_map=task_one(t), loss=task_one(1)-task_one(t),
+                         unknown_per_image=r["unknown_detections"]/r["eval_images"])
+                key = (name, method, rule, alpha, t)
+                groups[key].append(r)
+    table = []
+    for (name, method, rule, alpha, t), rows in groups.items():
+        if sorted(r["seed"] for r in rows) != list(range(DESIGN[name])):
+            raise ValueError(f"missing or duplicate replicate in {name}")
+        out = dict(experiment=name, method=method, rule=rule, alpha=alpha, task=t, seeds=len(rows))
+        for k in FIELDS:
+            values = [r[k] for r in rows if r.get(k) not in ("", None)]
+            if values:
+                if len(values) != len(rows) or not all(map(math.isfinite, values)):
+                    raise ValueError(f"incomplete {k} in {name}")
+                out[k] = stats.mean(values)
+                if len(values) > 1:
+                    out[k+"_sd"] = stats.stdev(values)
+        table.append(out)
+    if len(table) != 92 or any({row["task"] for row in table if row["experiment"] == n} != {1, 2, 3, 4} for n in DESIGN):
+        raise ValueError("incomplete study design")
+    return table, manifest
+
+
+def read_csv(path):
+    """Keep text fields intact in companion CSVs."""
+    with path.open() as f:
+        return list(csv.DictReader(f))
+
+
+def main():
+    """Make one row per result cell and one cost summary per method."""
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("runs", type=Path)
+    a = ap.parse_args()
+    table, manifest = aggregate(a.runs)
+    out = a.runs / "tables"
+    out.mkdir(exist_ok=True)
+    published = (Path(C.SPLITS) / "all_task_test.txt").read_text().split()
+    ids = (a.runs / manifest[0]["run"] / "eval_images.txt").read_text().split()
+    set_ids = set(ids)
+    if ids != [i for i in published if i in set_ids]:
+        raise ValueError("test IDs must retain published ordering and duplicates")
+    coverage = [dict(published_unique=len(set(published)), published_lines=len(published),
+          evaluated_unique=len(set_ids), evaluated_lines=len(ids), voc07=sum(C.image_source(i)=="voc07" for i in set_ids),
+          coco=sum(C.image_source(i)=="coco" for i in set_ids))]
+    run = latest(a.runs, "add_cost", 0)
+    if not run:
+        raise ValueError("missing seed-zero class cost run")
+    cost = Path(run)
+    manifest.append(dict(run=cost.name, seed=0, commit=json.loads((cost / "config.json").read_text())["git_commit"]))
+    groups = defaultdict(list)
+    for r in read_csv(cost / "metrics.csv"):
+        groups[r["method"]].append(r)
+    if len(groups) != 7:
+        raise ValueError("expected class costs for the reference and six baselines")
+    summary = []
+    for m, rows in groups.items():
+        if sorted(int(r["class"]) for r in rows) != list(range(20,40)):
+            raise ValueError(f"missing class costs for {m}")
+        summary.append(dict(method=m, seconds=stats.median(float(r["seconds"]) for r in rows),
+                            bytes_added=stats.median(int(r["bytes_added"]) for r in rows)))
+    write(out / "study.csv", table)
+    write(out / "coverage.csv", coverage)
+    write(out / "runs.csv", manifest)
+    write(out / "cost.csv", summary)
+    print(len(manifest), "runs,", len(table), "cells in", out)
+
+
+if __name__ == "__main__":
+    main()

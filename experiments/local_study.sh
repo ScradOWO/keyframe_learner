@@ -31,5 +31,7 @@ case "$1" in
     q4|q8) run_model "$1" keyframe 0.5 --kf-q "${1#q}" ;;
     fullwidth) run_model fullwidth keyframe 0.5 --kf-K 768 --kf-q 4 ;;
     rules) run_model rules keyframe 0.5 --rules raw:hmean,margin:hmean,null:hmean ;;
-    *) echo "Choose ref, simple, knn, linear, K32, K64, one, q4, q8, fullwidth or rules" >&2; exit 1 ;;
+    cost) .venv/bin/python experiments/add_class_cost.py --local-study \
+        --kf-run "$KF_RESULTS"/*_ref_s0 --base-run "$KF_RESULTS"/*_linear_s0 ;;
+    *) echo "Choose ref, simple, knn, linear, K32, K64, one, q4, q8, fullwidth, rules or cost" >&2; exit 1 ;;
 esac

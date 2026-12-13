@@ -60,8 +60,20 @@ def main():
     ap.add_argument("--methods", default="keyframe,ncm,slda,knn,linear_ft,linear_replay,linear_joint")
     ap.add_argument("--replay-mb", type=float, default=5.0)
     ap.add_argument("--epochs", type=int, default=30)
-    ap.add_argument("--out", required=True)
+    output = ap.add_mutually_exclusive_group(required=True)
+    output.add_argument("--out")
+    output.add_argument("--local-study", action="store_true", help="log a seed-zero run using the reference T1 budget")
     a = ap.parse_args()
+    if a.local_study:
+        import runlog
+        from run_baselines import replay_limits
+        for path in (a.kf_run, a.base_run):
+            with open(os.path.join(path, "config.json")) as f:
+                if json.load(f)["seed"] != 0:
+                    ap.error("local class costs require seed zero")
+        a.replay_mb = replay_limits(os.path.join(a.kf_run, "metrics.csv"), 1)[0] / 1e6
+        folder = runlog.start_run("add_cost", vars(a), 0)
+        a.out = os.path.join(folder, "metrics.csv")
     names = a.methods.split(",")
 
     # section: training data of tasks 1 and 2, from the shards the keyframe run used
