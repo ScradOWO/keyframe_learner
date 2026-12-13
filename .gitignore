@@ -17,3 +17,5 @@ __pycache__/
 *.npz
 /memory/target/
 .DS_Store
+# Local presentation embeds an annotated example from COCO.
+/output/slides/keyframe.pptx

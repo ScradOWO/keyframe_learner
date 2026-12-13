@@ -2,6 +2,8 @@
 
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-01. CS 7170 Advanced Perception.
 
+> Historical crop experiments. The old COCO val2017 training split overlaps ORE test IDs. The [December 13 study](local_study.md) and current crop script use disjoint image roles. Use those for all new comparisons.
+
 This follows PR #2, which found that the memory loses old classes' boxes to new keyframes and that one shared unknown
 cutoff drops the newest classes first. Both effects show up locally on a small crop-level copy of M-OWODB that runs the
 same `kfmem` binary and driver (`baselines/keyframe.py`). The copy separates the causes and tests fixes. Every number

@@ -1,5 +1,13 @@
 # Progress report: Open-World Keyframe Detection
 
+## December 13, 2026 · Local study
+
+The [local study](docs/local_study.md) ran the memory, all six baselines, paired replay budgets, growth, dimension, threshold and ranking comparisons across all four tasks. The [eight-page report](output/pdf/keyframe.pdf) covers the findings. The presentation and the image demo are described in the study guide.
+
+**Partial benchmark coverage.** The pilot covers 2,248 of 9,119 unique ORE test images. Training omits VOC 2012 and samples COCO. The full benchmark still needs the remaining raw data, cache and a separate run. The older Explorer status and completion estimates below are historical.
+
+## Archive from November 30
+
 CS 7170 Advanced Perception. Atharva Keskar, Romit Basak, Darshan Kedari. Status as of 2026-11-30.
 
 This file tracks where the project stands against the scope in `proposal.docx` and `CLAUDE.md`, and what is left. Every

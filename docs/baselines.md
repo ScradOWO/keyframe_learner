@@ -19,6 +19,8 @@ this. The linear heads use AdamW for 30 epochs with logits of unseen classes mas
 or 1e-1) and weight decay (1e-4 or 1e-2) are picked once, by joint-head accuracy on calibration boxes. Storage comes from `eval/bytes.count_bytes`, the counter every method uses, with floats
 at 2 bytes. Replay budgets include the head, and each stored example costs 768 f16 values plus a one-byte label.
 
+The [four-task local pilot](local_study.md) selects linear hyperparameters on task 1 only. The `--match-replay` option takes a reference metrics CSV and recomputes the total replay limit at each task, including the head. With `--fixed-alpha`, each requested ranking is evaluated independently. Use the same alpha across methods, without selecting on test AP.
+
 ## What a task learns from
 
 Task t learns from the ground-truth boxes of its own 20 classes in the images of `t<t>_train.txt`. Test and calibration images

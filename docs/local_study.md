@@ -1,0 +1,70 @@
+# Four-task local pilot
+
+Atharva Keskar, Romit Basak, Darshan Kedari. CS 7170 Advanced Perception. December 13, 2026.
+
+The [report](../output/pdf/keyframe.pdf) and local presentation at `output/slides/keyframe.pptx` describe a subset of M-OWODB. All reported local numbers come from the CSVs below. The four-task study supersedes the old modulo-split COCO crop experiment for OWOD.
+
+## Data boundary
+
+Use the checked-in [ORE lists](../eval/splits/ore_m_owodb/) at the recorded upstream commit. Reserve all published test and validation IDs before sampling training. Include available VOC 2007 and take the lowest SHA-256 hashes of COCO image IDs per role, up to 1,000 validation and 1,500 per training task. A COCO image can occur in several training lists. Only its current, non-difficult classes reach the learner at that step. Task 1 uses VOC 2007 only.
+
+The test set is the intersection of the published list and the earlier local SAM cache. Keep the original order and duplicate entries. See `coverage.csv`. Some test photos appeared in older pilot calibration work. The new calibration split is disjoint, but this is an exploratory evaluation. The subset and omitted VOC 2012 data preclude a full benchmark claim.
+
+## Reproduce locally
+
+Run from the repository root using the existing project environment. Use a fresh results directory when rerunning. The recorded runs are in `results/local`. The scripts read frozen model weights offline for extraction and the demo. Model files must already be available in the Hugging Face cache.
+
+```bash
+export KF_ROOT="$PWD/datasets/ore_pilot" KF_RESULTS="$PWD/results/repeat"
+export TMPDIR="$PWD/results/work/tmp" XDG_CACHE_HOME="$PWD/results/work/cache"
+export HF_HUB_OFFLINE=1 HF_HUB_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
+export CUDA_CACHE_PATH="$XDG_CACHE_HOME/cuda" MPLCONFIGDIR="$XDG_CACHE_HOME/mpl"
+export CARGO_HOME="$XDG_CACHE_HOME/cargo" PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
+cargo build --manifest-path memory/Cargo.toml --release --locked --offline
+.venv/bin/python -m unittest discover -s tests
+cargo test --manifest-path memory/Cargo.toml --release --locked --offline
+```
+
+The local cache is already built. To reconstruct it, supply the original VOC 2007 tree under `datasets/voc/VOCdevkit`, COCO 2017 annotations and images under `datasets/coco`, and both original SAM caches. The VOC adapter is `scripts/voc_to_coco.py`. For each dataset the adapter needs `annotations/instances_val2017.json`, `sam/{cal,test}.jsonl` and `feats/{cal,test}_sam.{tsv,f32}` from `scripts/sam_props.py` using the original image limits. For COCO both splits are complete. For VOC use all of cal and the first 1,000 test IDs in sorted order with `KF_DATA=datasets/voc`. Changing the legacy coverage changes the study. Only on a fresh build, run `pipeline/local_pilot.py download` with the project Python for missing COCO training JPEGs, then `pipeline/local_pilot.py build` for the shared shards. The builder checks proposal alignment and shard IDs. Start a separate cache if any source content changes under the same IDs.
+
+```bash
+set -e
+for seed in 0 1 2; do
+    for job in ref linear K32 K64 one q4 q8 fullwidth rules; do
+        bash experiments/local_study.sh "$job" "$seed"
+    done
+done
+for job in simple knn cost; do
+    bash experiments/local_study.sh "$job"
+done
+.venv/bin/python experiments/local_tables.py "$KF_RESULTS"
+.venv/bin/python scripts/kfmem_mini_owod.py K=256 q=16 variants=base
+.venv/bin/python scripts/kfmem_mini_owod.py K=768 q=4 variants=base
+```
+
+The 1-NN job benefits from CUDA. Each run saves config, seed, commit, logs and CSVs. Some initial runs record `c4ba758+dirty` while the study code was being developed. Commit `6856859` captures the pilot implementation. The audit checks seed coverage, training shard lists, test ID order and replay caps. It assumes the same immutable cache across runs. Its outputs are `tables/study.csv`, `cost.csv`, `coverage.csv` and `runs.csv`. Use each run's `per_class.csv` to inspect original-task AP. Cost is the median of independent additions from task 1, with a fixed task-1 budget for replay. The two crop diagnostics write separate metrics CSVs.
+
+## Image demo
+
+```bash
+export KF_RESULTS="$PWD/results/local"
+demo_dir=$(mktemp -d "$PWD/results/demo-XXXXXXXX")
+for name in ref fullwidth; do
+    .venv/bin/python scripts/keyframe_demo.py "$KF_RESULTS"/*_${name}_s0 \
+        datasets/coco/val2017/000000000285.jpg "$demo_dir/$name" --top 1
+done
+```
+
+Substitute another image or add `--device cpu` as needed. Each invocation reuses a single set of proposals and embeddings across four checkpoints. The image shows the requested top detections and each JSON contains the full post-NMS list. The pre-rendered seed-zero reference example is in `results/demo-bear`, and the exploratory example is in `results/demo-fullwidth`.
+
+## Interpretation
+
+Keep K=256, r=16, q=16, description-length growth and raw:s95 (logged as share) as the reference. K=768 with q=4, cheaper growth penalties and alternative rejection rules are exploratory. The q parameter changes the cost used to admit keyframes. It does not quantize the files. For cross-method comparisons use `total_bytes`, which charges every float at two bytes. For real file sizes use `checkpoint_bytes`. Both have variants including deltas. Shared detector and ranking weights are excluded.
+
+The immediate research priorities are measuring unknown precision at a fixed proposal budget, testing recognition of old classes across image sources, and validating the full data split. Any change to filtering, thresholds or the first-keyframe rule needs team review. Use the full raw index and [pipeline](runbook.md) in a separate root for a complete run, keeping the local pilot intact.
+
+
+## Presentation source
+
+The [slide builder](local_slides.mjs) uses the December 13 tables and annotated examples in `results/demo-fullwidth`. The rendered PowerPoint stays local because it embeds the example photo. With Node and `@oai/artifact-tool` available, run `node docs/local_slides.mjs` from the root to write a separate copy under `results/`. The narration describes this specific run. Recheck it before presenting a different sample or set of runs. The local PDF builder is in `results/work/report.py` and uses ReportLab.

@@ -8,6 +8,8 @@ The [memory storage and open-world detection study](docs/memory-study.md) gives 
 
 The repo is also the team's CS 7170 Advanced Perception final project (Atharva Keskar, Romit Basak, Darshan Kedari): the keyframe memory as the recognition part of an open-world object detector, on M-OWODB. Where we stand and what is left: [PROGRESS.md](PROGRESS.md). Scope and rules: [CLAUDE.md](CLAUDE.md) and `proposal.docx`.
 
+**Local study, December 13.** The four-task [pilot and reproduction guide](docs/local_study.md) covers the keyframe memory, all six baselines, storage, class updates and ablations on a subset of the ORE lists. See the [report](output/pdf/keyframe.pdf). Full M-OWODB evaluation is outstanding. The older learner results below use a separate protocol.
+
 The study code was in `owod/` until 2026-11-30 and now sits at the root:
 
 | folder | what |
