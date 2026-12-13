@@ -19,3 +19,5 @@ __pycache__/
 .DS_Store
 # Local presentation embeds an annotated example from COCO.
 /output/slides/keyframe.pptx
+# Atlas exports contain thumbnails of training images.
+/docs/atlas/memory.json

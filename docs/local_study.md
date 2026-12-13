@@ -1,14 +1,14 @@
-# Four-task local pilot
+# Reproducing the four-task study
 
 Atharva Keskar, Romit Basak, Darshan Kedari. CS 7170 Advanced Perception. December 13, 2026.
 
-The [report](../output/pdf/keyframe.pdf) and local presentation at `output/slides/keyframe.pptx` describe a subset of M-OWODB. All reported local numbers come from the CSVs below. The four-task study supersedes the old modulo-split COCO crop experiment for OWOD.
+The [latest results](full_test.md) cover the complete ORE test list with pilot training. The [earlier report](../output/pdf/keyframe.pdf) and local presentation at `output/slides/keyframe.pptx` describe the smaller pilot. For a fresh checkout, start with [pilot setup](#reproduce-locally), then extend the test cache.
 
 ## Data boundary
 
 Use the checked-in [ORE lists](../eval/splits/ore_m_owodb/) at the recorded upstream commit. Reserve all published test and validation IDs before sampling training. Include available VOC 2007 and take the lowest SHA-256 hashes of COCO image IDs per role, up to 1,000 validation and 1,500 per training task. A COCO image can occur in several training lists. Only its current, non-difficult classes reach the learner at that step. Task 1 uses VOC 2007 only.
 
-The test set is the intersection of the published list and the earlier local SAM cache. Keep the original order and duplicate entries. See `coverage.csv`. Some test photos appeared in older pilot calibration work. The new calibration split is disjoint, but this is an exploratory evaluation. The subset and omitted VOC 2012 data preclude a full benchmark claim.
+The pilot test set is the intersection of the published list and the earlier local SAM cache. The extension adds all remaining test images. Keep the original order and duplicate entries. See `coverage.csv`. Some test photos appeared in older pilot calibration work. The new calibration split is disjoint, but this is an exploratory evaluation. The training subset and omitted VOC 2012 data preclude a full benchmark claim.
 
 ## Extend evaluation to every published test image
 
@@ -104,6 +104,15 @@ done
 ```
 
 Substitute another image or add `--device cpu` as needed. Each invocation reuses a single set of proposals and embeddings across four checkpoints. The image shows the requested top detections and each JSON contains the full post-NMS list. The pre-rendered seed-zero reference example is in `results/demo-bear`, and the exploratory example is in `results/demo-fullwidth`.
+
+### Earlier memory atlas
+
+The [atlas](atlas/keyframe-atlas.html) visualizes the original VOC and COCO crop experiments. It requires the earlier local memories and crops described in [COCO.md](../COCO.md). Generate the thumbnails locally and open `http://127.0.0.1:8000/keyframe-atlas.html`.
+
+```bash
+.venv/bin/python -B scripts/memory_atlas.py docs/atlas/memory.json
+.venv/bin/python -B -m http.server 8000 --bind 127.0.0.1 --directory docs/atlas
+```
 
 ## Interpretation
 

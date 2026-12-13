@@ -1,0 +1,304 @@
+<!doctype html>
+<!-- Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception. -->
+<meta charset="utf-8">
+<title>Keyframe Memory Atlas</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;500;600&display=swap">
+<script>window.MathJax={tex:{inlineMath:[["\\(","\\)"]]},svg:{fontCache:"global"}};</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js" defer></script>
+<style>
+/* VOICE work: a technical diagram for the team
+   IDEA a weather-chart style field map of the real VOC memory: every keyframe a cell on the map, the drawer below a specimen tray of its crops
+   PICTURE the map of all 243 keyframes (anchors projected on the class-centre axes), sized by members, with a detail readout beside it
+   COLOUR navy ground in both themes; vehicles blue, animals yellow, household red, person teal, background slate
+   TYPE Red Hat Display 800 + Red Hat Text
+   LAYOUT laptop: title + three verdicts, map 2/3 | readout 1/3, then the geometry (drawing | equations), size chart, drawer; phone: one column */
+:root{color-scheme:dark;--bg:#0b1433;--panel:#111c44;--rule:#24326a;--ink:#eef1ff;--muted:#a3aed6;--veh:#7c8dff;--ani:#f7e463;--hou:#f0603f;--per:#4fc1c6;--bgk:#6a77a3;--good:#4fc1c6;--bad:#f0603f}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;margin:0;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;font-weight:800;letter-spacing:-.02em;line-height:1.08;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,4.4vw,48px);max-width:22ch}
+h2{font-size:clamp(22px,2.6vw,30px);margin-bottom:6px}
+h4{font-family:"Red Hat Display";font-size:18px;margin:0 0 6px}
+.sub{color:var(--muted);max-width:70ch;margin:10px 0 0}
+.verdicts{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:12px;margin-top:22px}
+.v{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:14px 16px}
+.v b{display:block;font-family:"Red Hat Display";font-size:30px;font-weight:800;line-height:1.1}
+.v .tag{font-weight:600}
+.v p{margin:4px 0 0;color:var(--muted);font-size:15px}
+.ok{color:var(--good)}.weak{color:var(--bad)}
+.stage{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;margin-top:20px}
+@media(max-width:860px){.stage{grid-template-columns:minmax(0,1fr)}}
+.fig{position:relative;min-height:520px;background:#0e1a40;border:1px solid var(--rule);border-radius:10px;overflow:hidden}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.fig.short{min-height:360px}
+@media(max-width:600px){.fig{min-height:400px}}
+svg text{paint-order:stroke;stroke:#0e1a40;stroke-width:4px;fill:var(--ink);font:600 13px "Red Hat Text",sans-serif}
+svg text.m{fill:var(--muted);font-weight:500}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:14px;color:var(--muted)}
+.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:16px;display:grid;gap:12px;align-content:start}
+.panel h3{font-family:"Red Hat Display";font-size:24px;margin:0;letter-spacing:-.01em}
+.meta{color:var(--muted);font-size:14px;margin-top:2px}
+.thumbs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.thumbs img{width:100%;aspect-ratio:1;border-radius:6px;display:block;background:#000}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:14px}
+.kv span:nth-child(odd){color:var(--muted)}
+.kv span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+.spec{display:flex;align-items:flex-end;gap:2px;height:70px;border-bottom:1px solid var(--rule);position:relative}
+.spec i{flex:1;background:var(--c,var(--per));border-radius:2px 2px 0 0;min-height:1px}
+.spec .floor{position:absolute;left:0;right:0;border-top:1px dashed var(--muted)}
+.cap{font-size:13px;color:var(--muted)}
+.near{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;font-size:14px;color:var(--ink);background:transparent;border:1px solid var(--rule);border-radius:999px;padding:4px 10px;cursor:pointer;min-height:32px}
+button:hover,button:focus-visible{border-color:var(--ink);outline:none}
+.geo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;margin-top:16px}
+@media(max-width:900px){.geo{grid-template-columns:minmax(0,1fr)}}
+.draw{display:grid;gap:14px}
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:14px}
+.card svg{width:100%;height:auto;display:block}
+.eqs{display:grid;gap:14px}
+.eq{border-left:3px solid var(--per);padding:2px 0 2px 14px}
+.eq p{margin:4px 0 0;color:var(--muted);font-size:15px}
+.mx{overflow-x:auto;padding:4px 0;font-size:17px}
+.store{display:grid;gap:6px;margin-top:8px}
+.store .r{display:grid;grid-template-columns:9em minmax(0,1fr) 7.5em;gap:10px;align-items:center;font-size:14px}
+.store s{display:flex;height:18px;text-decoration:none;border-radius:3px;overflow:hidden}
+.store s i{display:block;height:100%}
+.store .n{text-align:right;color:var(--muted);white-space:nowrap}
+.drawer{display:grid;gap:2px;margin-top:14px}
+.row{display:grid;grid-template-columns:11em 13em minmax(0,1fr);gap:14px;align-items:center;padding:10px 0;border-top:1px solid var(--rule)}
+@media(max-width:760px){.row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.row .tray{grid-column:1/-1}}
+.name{font-weight:600}
+.name small{display:block;color:var(--muted);font-weight:400;font-size:13px}
+.bars{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) 3.2em;gap:6px;align-items:center}
+.bar s{display:block;height:8px;border-radius:4px;background:var(--rule);text-decoration:none;overflow:hidden}
+.bar s i{display:block;height:100%}
+.bar em{font-style:normal;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+.tray{display:flex;flex-wrap:wrap;gap:4px}
+.tray img{width:44px;height:44px;border-radius:5px;cursor:pointer;outline:2px solid transparent;outline-offset:1px}
+.tray img.sel{outline-color:var(--ink)}
+.tray.small img{width:34px;height:34px}
+.cil{display:grid;gap:10px;margin-top:14px}
+.cil .r{display:grid;grid-template-columns:6.5em minmax(0,1fr) 8.5em;gap:12px;align-items:center;font-size:14px}
+.cil .track{display:flex;height:22px;border-radius:4px;overflow:hidden}
+.cil .track i{display:block;height:100%}
+.cil .end{color:var(--muted);text-align:right;white-space:nowrap}
+.two{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+.verdict-size{display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:12px;margin-top:14px}
+.foot{color:var(--muted);font-size:14px;max-width:90ch}
+.foot code,.sub code{font-size:13px;overflow-wrap:anywhere}
+</style>
+
+<section class="band"><div class="in">
+  <h1>What the VOC keyframe memory actually holds</h1>
+  <p class="sub" id="lede">243 keyframes in 5.7 MB, learned without gradients from frozen DINOv2 features of VOC 2007 training crops. Each dot below is one real keyframe; tap one to see the training crops it encodes most cheaply.</p>
+  <div class="verdicts">
+    <div class="v"><span class="tag ok">Names objects: working</span><b id="v1">81.3%</b><p>of 11,516 VOC test objects get the right one of 20 classes. Linear head 85.3, 1-NN 79.3 at 177 MB.</p></div>
+    <div class="v"><span class="tag ok">Forgets nothing: working</span><b id="v2">193 of 193</b><p>earlier COCO keyframes are byte-identical after the 4th task, at every task boundary.</p></div>
+    <div class="v"><span class="tag weak">Object vs background: weak</span><b id="v3">43%</b><p>of real objects are filed as background once background keyframes compete. This, not naming, caps detection.</p></div>
+  </div>
+  <div class="stage">
+    <div>
+      <div class="fig" id="map" role="img" aria-label="Map of all 243 VOC keyframes"></div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:8px"><div class="in">
+  <h2>A keyframe is a flat sheet, not a curve; curved classes get several sheets</h2>
+  <p class="sub" id="flat">Each keyframe is a Gaussian shaped like a 16-dimensional flat sheet with a thin fog around it, sitting in DINOv2's 768-dimensional space. It is linear: its long axes are straight lines. A class whose crops bend through feature space is covered by several sheets, which is why person has 32.</p>
+  <div class="geo">
+    <div class="draw">
+      <div class="card">
+        <h4>One keyframe, seen in a 2-D slice</h4>
+        <svg viewBox="0 0 360 230" role="img" aria-label="A keyframe as an elongated ellipse with anchor, direction, an example point, its coefficient and residual">
+          <defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--per)"/></marker></defs>
+          <g transform="rotate(-18 180 125)">
+            <ellipse cx="180" cy="125" rx="150" ry="23" fill="var(--per)" fill-opacity=".10" stroke="var(--per)" stroke-dasharray="4 4" stroke-opacity=".6"/>
+            <ellipse cx="180" cy="125" rx="75" ry="11.5" fill="var(--per)" fill-opacity=".18" stroke="var(--per)"/>
+            <line x1="20" y1="125" x2="340" y2="125" stroke="var(--per)" stroke-opacity=".35"/>
+            <line x1="180" y1="125" x2="252" y2="125" stroke="var(--per)" stroke-width="2.5" marker-end="url(#ah)"/>
+            <line x1="180" y1="125" x2="180" y2="113.5" stroke="var(--ani)" stroke-width="2"/>
+          </g>
+          <circle cx="180" cy="125" r="4.5" fill="var(--ink)"/>
+          <text x="152" y="148">μ anchor</text>
+          <text x="214" y="132" class="m">u₁, length √λ₁</text>
+          <text x="140" y="104" class="m">σ</text>
+          <line x1="250.4" y1="102.1" x2="240" y2="70" stroke="var(--hou)" stroke-width="1.8" stroke-dasharray="4 3"/>
+          <circle cx="240" cy="70" r="4.5" fill="var(--hou)"/><text x="248" y="64">x, one crop</text>
+          <circle cx="250.4" cy="102.1" r="3" fill="var(--ink)"/>
+          <text x="258" y="96" class="m">e, residual</text>
+          <text x="196" y="186">c₁ = u₁ᵀ(x − μ): the number stored</text>
+          <line x1="225" y1="173" x2="242" y2="108" stroke="var(--muted)" stroke-width="1"/>
+        </svg>
+        <p class="cap" id="scale">Drawn to the proportions of the largest person keyframe: √λ₁ = 5.04 along its first direction, σ = 0.78 off the sheet. The other 15 directions point out of the page.</p>
+      </div>
+      <div class="card">
+        <h4>A bent class, tiled by straight patches</h4>
+        <svg id="tile" viewBox="0 0 360 200" role="img" aria-label="Points along a curved arc covered by three straight elongated ellipses"></svg>
+        <p class="cap">Sleep splits a patch in two whenever the total bits drop, so the number of sheets follows how curved and varied a class is, not how many examples it has.</p>
+      </div>
+    </div>
+    <div class="eqs">
+      <div class="eq"><h4>What a keyframe is</h4>
+        <div class="mx">\[ k = (\mu,\; U,\; \lambda_1..\lambda_r,\; \sigma^2,\; \pi), \quad \mu\in\mathbb{R}^{768},\; U\in\mathbb{R}^{r\times 768},\; r\le 16 \]</div>
+        <div class="mx">\[ x \sim \mathcal{N}\!\big(\mu,\; U^{\top}\operatorname{diag}(\lambda)\,U + \sigma^2 (I - U^{\top}U)\big) \]</div>
+        <p>An ellipsoid: long (variance \(\lambda_j\)) along the r rows of U, thin (variance \(\sigma^2\)) in the other 768 − r directions. \(\pi\) is the keyframe's share of its class.</p></div>
+      <div class="eq"><h4>How an example is coded</h4>
+        <div class="mx">\[ c = U(x-\mu)\in\mathbb{R}^{r}, \qquad e = x - \mu - U^{\top}c \]</div>
+        <div class="mx">\[ \text{bits}_k(x) = \tfrac{1}{2\ln 2}\Big[\textstyle\sum_{j} \frac{c_j^2}{\lambda_j} + \frac{\lVert e\rVert^2}{\sigma^2} + \sum_j \ln\lambda_j + (768-r)\ln\sigma^2\Big] - \log_2 \pi \]</div>
+        <p>The code length of x under the keyframe. A P-frame (a remembered example) stores only c: r = 16 numbers instead of 768.</p></div>
+      <div class="eq"><h4>How it decides</h4>
+        <div class="mx">\[ \hat y = \operatorname{class}\big(\arg\min_k \text{bits}_k(x)\big), \qquad \text{unknown if } \min_{k\,\in\,\text{objects}} \text{bits}_k(x) > \tau \]</div>
+        <p>\(\tau\) is set on calibration crops only. Background has its own keyframes and competes like a class.</p></div>
+      <div class="eq"><h4>How it grows and stays stable</h4>
+        <div class="mx">\[ \text{keep a new, split or merged keyframe only if } L = q\cdot\#\text{numbers} + \textstyle\sum_x \text{bits}(x) \text{ falls} \]</div>
+        <div class="mx">\[ \lambda_j \leftarrow (1-\beta)\lambda_j + \beta\bar v,\quad \sigma^2 \leftarrow (1-\beta)\sigma^2 + \beta\bar v,\quad \beta=\tfrac{\kappa}{n+\kappa},\;\kappa = 300 \]</div>
+        <p>Shrinkage pulls a keyframe with few members (n) toward a round shape, so it does not overfit. After sleep a keyframe is frozen: no later task changes a single byte of it.</p></div>
+      <div class="eq"><h4>What is stored, per keyframe and per example</h4>
+        <div class="store" id="store"></div>
+        <p id="storeNote"></p></div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:8px"><div class="in">
+  <h2>The size win is real against anything that keeps examples, not against SLDA</h2>
+  <p class="sub">COCO class-incremental run, all methods on the same frozen DINOv2 features: accuracy on task-1 objects after all four tasks, against stored size (f16, log scale). Up and left is better.</p>
+  <div class="fig short" id="tradeoff" role="img" aria-label="Accuracy against stored megabytes for each method"></div>
+  <div class="verdict-size">
+    <div class="v"><span class="tag ok">Against storing examples: win</span><b>30× smaller</b><p>than 1-NN (5.16 vs 153 MB) and 6 points better. At the same 5.16 MB, replay keeps only 43.0% against 73.9%.</p></div>
+    <div class="v"><span class="tag weak">Against SLDA: not smaller</span><b>7× bigger</b><p>SLDA fits in 0.72 MB but keeps 63.3%. The memory buys 10.6 points of retention with the extra bytes.</p></div>
+    <div class="v"><span class="tag ok">Packed int8</span><b>2.6 MB</b><p>The same 221 COCO keyframes packed to int8 (from 10.3 MB f32) with calibration accuracy unchanged, 63.65 to 63.70.</p></div>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:8px"><div class="in">
+  <h2>Every class, with the keyframes it grew</h2>
+  <p class="sub">Sorted from weakest to strongest. Bars are test crops: named right among 20 classes, and lost to a background keyframe when background competes. Each square is one keyframe, shown by the training crop it encodes most cheaply.</p>
+  <div class="drawer" id="drawer"></div>
+</div></section>
+
+<section class="band"><div class="in two">
+  <div>
+    <h2>New tasks add keyframes beside the frozen ones</h2>
+    <p class="sub">The COCO class-incremental run: 20 new classes per task, background in task 1. Each checkpoint, coloured by the task each keyframe was born in.</p>
+    <div class="cil" id="cil"></div>
+  </div>
+  <div>
+    <h2>One keyframe in numbers</h2>
+    <p class="sub" id="anat"></p>
+    <p class="sub">After 4 COCO tasks the memory keeps 73.9% on task-1 objects with 5.16 MB, against streaming LDA 63.3 and replay 43 to 45 (<code>COCO.md</code>).</p>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="in">
+  <p class="foot">Source: <code>datasets/voc/feats/memory.bin</code> and <code>datasets/coco/feats/memory_inc1..4.bin</code>, read by <code>scripts/memory_atlas.py</code>. Per-class bars and the sheet statistics are computed from that memory on the VOC crops, one seed. Size chart numbers: <code>COCO.md</code> class-incremental table; int8 packing: <code>docs/memory-study.md</code>. Map axes: the two directions that best separate the 21 class centres of the 768-d anchors (they hold <span id="ev"></span> of the anchors' spread), so distances are approximate. Thumbnails are the exact square crops DINOv2 saw.</p>
+</div></section>
+
+<script>
+{
+const GROUPS=[["Vehicles","veh",["aeroplane","bicycle","boat","bus","car","motorbike","train"]],["Animals","ani",["bird","cat","cow","dog","horse","sheep"]],["Household","hou",["bottle","chair","diningtable","pottedplant","sofa","tvmonitor"]],["Person","per",["person"]]];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+const pct=v=>(100*v).toFixed(1)+"%";
+const $=id=>document.getElementById(id);
+const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[Math.floor(s.length/2)]};
+// bent class tiled by straight patches (illustration, seeded)
+{let s=7;const rnd=()=>(s=s*16807%2147483647)/2147483647,g=()=>Math.sqrt(-2*Math.log(rnd()+1e-9))*Math.cos(6.283*rnd());
+ let p="";for(let i=0;i<140;i++){const a=(200+140*rnd())*Math.PI/180,r=120+5*g();p+=`<circle cx="${(180+r*Math.cos(a)).toFixed(1)}" cy="${(-10-r*Math.sin(a)).toFixed(1)}" r="2.2" fill="var(--per)" fill-opacity=".7"/>`}
+ const e=[215,270,325].map((deg,i)=>{const a=deg*Math.PI/180,cx=180+120*Math.cos(a),cy=-10-120*Math.sin(a),rot=-(deg-90);return `<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="58" ry="10" transform="rotate(${rot} ${cx.toFixed(1)} ${cy.toFixed(1)})" fill="none" stroke="var(--ink)" stroke-width="1.6"/><circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.5" fill="var(--ink)"/><text x="${(cx-14).toFixed(1)}" y="${(cy+(i===1?24:-14)).toFixed(1)}">k${i+1}</text>`}).join("");
+ $("tile").innerHTML=p+e;}
+fetch("memory.json").then(r=>r.json()).then(start).catch(()=>{$("panel").textContent="memory.json did not load."});
+function start(D){
+  const N=D.names, K=D.kfs;
+  const grp=c=>c<0?"bgk":GROUPS.find(g=>g[2].includes(N[c]))[1];
+  const nm=c=>c<0?"background":N[c];
+  K.forEach((k,i)=>{k.i=i;k.g=grp(k.c)});
+  const byClass={};K.forEach(k=>(byClass[k.c]=byClass[k.c]||[]).push(k));
+  Object.values(byClass).forEach(a=>a.sort((x,y)=>y.n-x.n));
+  const tot=D.acc.reduce((s,a)=>s+a.n,0), bgw=D.acc.reduce((s,a)=>s+a.bg*a.n,0)/tot;
+  $("v1").textContent=pct(D.overall); $("v3").textContent=Math.round(100*bgw)+"%";
+  $("ev").textContent=pct(D.ev[0]+D.ev[1]);
+  const nObj=K.filter(k=>k.c>=0).length;
+  $("lede").textContent=`${K.length} keyframes in 5.7 MB: ${nObj} for the 20 object classes and ${K.length-nObj} for background, learned without gradients from frozen DINOv2 features of ${D.train_crops.toLocaleString()} VOC 2007 training objects. Each dot is one real keyframe; tap one to see the training crops it encodes most cheaply.`;
+  const cap=med(K.map(k=>k.lam.reduce((s,v)=>s+v,0)/(k.lam.reduce((s,v)=>s+v,0)+(768-k.r)*k.s2))),r1=med(K.map(k=>k.lam[0]/k.s2)),rl=med(K.map(k=>k.lam[k.lam.length-1]/k.s2));
+  $("flat").textContent=`Each keyframe is a Gaussian shaped like a flat sheet of up to 16 dimensions with a thin fog around it, in DINOv2's 768-dimensional space. It is linear: its long axes are straight lines, never curves. In the median keyframe the first direction has ${r1.toFixed(0)}× the variance of the fog and the last ${rl.toFixed(0)}×; the sheet holds ${Math.round(100*cap)}% of the spread, the other 752 directions share the rest thinly. A class whose crops bend through feature space gets several sheets, which is why person has ${byClass[N.indexOf("person")].length}.`;
+  const nums=[["anchor μ",768,"var(--per)"],["16 directions U",16*768,"var(--veh)"],["variances, share",19,"var(--ani)"]],tn=nums.reduce((s,a)=>s+a[1],0);
+  $("store").innerHTML=`<div class="r"><span>One keyframe</span><s>${nums.map(a=>`<i title="${a[0]}: ${a[1]}" style="width:${100*a[1]/tn}%;background:${a[2]}"></i>`).join("")}</s><span class="n">${tn.toLocaleString()} numbers</span></div>
+    <div class="r"><span>One raw crop</span><s><i style="width:${100*768/tn}%;background:var(--bgk)"></i></s><span class="n">768 numbers</span></div>
+    <div class="r"><span>One P-frame</span><s><i style="width:${Math.max(.4,100*16/tn)}%;background:var(--hou)"></i></s><span class="n">16 numbers</span></div>
+    <div class="legend">${nums.map(a=>`<span><i class="sw" style="background:${a[2]}"></i>${a[0]}</span>`).join("")}</div>`;
+  const kfMB=K.reduce((s,k)=>s+k.bytes,0)/1e6;
+  $("storeNote").textContent=`At r = 16 a keyframe is 13,075 numbers, 26 KB in f16, about the size of 17 raw crops. It pays off because each one stands for many crops: the VOC memory is ${kfMB.toFixed(2)} MB for ${K.length} keyframes covering ${(D.train_crops+D.bg_crops).toLocaleString()} training crops.`;
+  $("legend").innerHTML=GROUPS.map(g=>`<span><i class="sw" style="background:var(--${g[1]})"></i>${g[0]}</span>`).join("")+`<span><i class="sw" style="background:var(--bgk)"></i>Background</span><span>Dot area = training crops it encodes</span>`;
+  let sel=K.filter(k=>k.c===N.indexOf("person"))[0].i;
+  const map=$("map");
+  function drawMap(){
+    const W=map.clientWidth,H=map.clientHeight,m=28;
+    const xs=K.map(k=>k.x),ys=K.map(k=>k.y),x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+    const X=v=>m+(v-x0)/(x1-x0)*(W-2*m),Y=v=>H-m-(v-y0)/(y1-y0)*(H-2*m),R=k=>2.5+Math.sqrt(k.n)*(W<520?.45:.62);
+    const order=[...K].sort((a,b)=>(a.c<0?0:1)-(b.c<0?0:1)||b.n-a.n);
+    const s=order.map(k=>`<circle data-i="${k.i}" cx="${X(k.x).toFixed(1)}" cy="${Y(k.y).toFixed(1)}" r="${R(k).toFixed(1)}" fill="var(--${k.g})" fill-opacity="${k.c<0?.45:.8}" stroke="${k.i===sel?"var(--ink)":"#0e1a40"}" stroke-width="${k.i===sel?2.5:1}" style="cursor:pointer"><title>${esc(nm(k.c))}, ${k.n} crops</title></circle>`).join("");
+    const placed=[],labs=[];
+    Object.entries(byClass).filter(([c])=>+c>=0).sort((a,b)=>b[1].length-a[1].length).forEach(([c,a])=>{
+      const cx=X(a.reduce((s,k)=>s+k.x,0)/a.length),cy=Y(a.reduce((s,k)=>s+k.y,0)/a.length),t=N[c],w=t.length*7.4,h=16;
+      const box=[cx-w/2,cy-h/2,cx+w/2,cy+h/2];
+      if(box[0]<2||box[2]>W-2||placed.some(p=>!(box[2]<p[0]||box[0]>p[2]||box[3]<p[1]||box[1]>p[3])))return;
+      placed.push(box);labs.push(`<text x="${cx.toFixed(1)}" y="${(cy+4).toFixed(1)}" text-anchor="middle" pointer-events="none">${esc(t)}</text>`);
+    });
+    const k=K[sel];
+    map.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${s}${labs.join("")}<circle cx="${X(k.x)}" cy="${Y(k.y)}" r="${R(k)+6}" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="3 3" pointer-events="none"/></svg>`;
+  }
+  map.addEventListener("click",e=>{const i=e.target.dataset&&e.target.dataset.i;if(i!==undefined)select(+i)});
+  const ro=new ResizeObserver(drawMap);ro.observe(map);
+  function panel(){
+    const k=K[sel],sib=byClass[k.c],rank=sib.indexOf(k)+1,acc=k.c>=0?D.acc[k.c]:null;
+    const mx=Math.max(...k.lam,k.s2),floor=100*k.s2/mx;
+    $("panel").innerHTML=`<div><h3>${esc(nm(k.c))}</h3><div class="meta"><i class="sw" style="background:var(--${k.g})"></i>keyframe ${rank} of ${sib.length} for this class${acc?`, ${pct(acc.acc)} of its test crops named right`:""}</div></div>
+      <div class="thumbs">${k.th.map(t=>`<img alt="${esc(nm(k.c))} training crop" src="data:image/jpeg;base64,${t}">`).join("")}</div>
+      <div class="cap">Its most typical training crops (lowest bits), one per image.</div>
+      <div class="kv"><span>Training crops it encodes</span><span>${k.n.toLocaleString()}</span><span>Share of the class, π</span><span>${pct(k.share)}</span><span>Directions r</span><span>${k.r} of 16</span><span>√λ₁ / σ</span><span>${Math.sqrt(k.lam[0]/k.s2).toFixed(1)}</span><span>Stored, f16</span><span>${(k.bytes/1024).toFixed(1)} KB</span></div>
+      <div><div class="spec" style="--c:var(--${k.g})">${k.lam.map(v=>`<i style="height:${(100*v/mx).toFixed(1)}%"></i>`).join("")}<span class="floor" style="bottom:${floor.toFixed(1)}%"></span></div>
+      <div class="cap">λ₁ … λ${k.r}: variance along each direction of the sheet; dashed line is σ², the fog off the sheet.</div></div>
+      <div><div class="cap" style="margin-bottom:6px">Nearest keyframes by anchor (cosine)</div><div class="near">${k.near.map((j,n)=>`<button data-i="${j}">${esc(nm(K[j].c))} · ${k.nearcos[n].toFixed(2)}</button>`).join("")}</div></div>`;
+    $("anat").textContent=`This ${nm(k.c)} keyframe is an anchor (768 numbers), ${k.r} directions (${k.r} × 768), ${k.r} variances λ, the fog variance σ² = ${k.s2.toFixed(3)}, its share π = ${pct(k.share)} and a log-determinant: ${(768*(1+k.r)+k.r+3).toLocaleString()} numbers, ${(k.bytes/1024).toFixed(1)} KB in f16, standing for ${k.n.toLocaleString()} training crops.`;
+    document.querySelectorAll(".tray img").forEach(im=>im.classList.toggle("sel",+im.dataset.i===sel));
+  }
+  $("panel").addEventListener("click",e=>{const i=e.target.dataset&&e.target.dataset.i;if(i!==undefined)select(+i)});
+  function select(i){sel=i;drawMap();panel()}
+  // size vs retention, COCO.md class-incremental table (MB f16, task-1 objects after T4)
+  const pts=[["linear, no replay",.12,33.6],["SLDA",.72,63.3],["replay, same MB",5.16,43.0],["replay, 8.2 MB",8.2,44.5],["keyframe memory",5.16,73.9,1],["1-NN, every crop",153,67.9],["joint linear, all data",153,79.6]];
+  const trd=$("tradeoff");
+  function drawTrade(){
+    const W=trd.clientWidth,H=trd.clientHeight,ml=46,mr=24,mt=18,mb=40,lx=v=>Math.log10(v),x0=lx(.08),x1=lx(250);
+    const X=v=>ml+(lx(v)-x0)/(x1-x0)*(W-ml-mr),Y=v=>H-mb-(v-20)/(90-20)*(H-mt-mb);
+    let g=[.1,1,10,100].map(v=>`<line x1="${X(v)}" x2="${X(v)}" y1="${mt}" y2="${H-mb}" stroke="var(--rule)"/><text class="m" x="${X(v)}" y="${H-mb+18}" text-anchor="middle">${v<1?v.toFixed(1):v} MB</text>`).join("")+[20,40,60,80].map(v=>`<line x1="${ml}" x2="${W-mr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--rule)"/><text class="m" x="${ml-8}" y="${Y(v)+4}" text-anchor="end">${v}%</text>`).join("");
+    g+=pts.map(p=>{const x=X(p[1]),y=Y(p[2]),right=x<W-170;return `<circle cx="${x}" cy="${y}" r="${p[3]?8:5.5}" fill="${p[3]?"var(--per)":"var(--muted)"}"/><text x="${right?x+12:x-12}" y="${y+(p[0].startsWith("replay, 8")?14:p[0].startsWith("replay")?-8:4)}" text-anchor="${right?"start":"end"}"${p[3]?"":" class=\"m\""}>${esc(p[0])} ${p[2]}%</text>`}).join("");
+    trd.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
+  }
+  const ro2=new ResizeObserver(drawTrade);ro2.observe(trd);
+  const rows=D.acc.map((a,c)=>({c,...a})).sort((a,b)=>a.acc-b.acc);
+  const tray=(ks,cls)=>`<div class="tray${cls||""}">${ks.map(k=>`<img data-i="${k.i}" alt="${esc(nm(k.c))} keyframe, ${k.n} crops" title="${esc(nm(k.c))}, ${k.n} crops" src="data:image/jpeg;base64,${k.th[0]}">`).join("")}</div>`;
+  $("drawer").innerHTML=rows.map(a=>`<div class="row"><div class="name"><i class="sw" style="background:var(--${grp(a.c)})"></i>${esc(N[a.c])}<small>${byClass[a.c].length} keyframe${byClass[a.c].length>1?"s":""}, ${a.n.toLocaleString()} test crops; confused most with ${esc(a.confused)}</small></div>
+    <div class="bars"><div>Named right</div><div class="bar"><s><i style="width:${100*a.acc}%;background:var(--good)"></i></s><em>${Math.round(100*a.acc)}%</em></div><div>Lost to background</div><div class="bar"><s><i style="width:${100*a.bg}%;background:var(--bad)"></i></s><em>${Math.round(100*a.bg)}%</em></div></div>
+    ${tray(byClass[a.c])}</div>`).join("")+`<div class="row"><div class="name"><i class="sw" style="background:var(--bgk)"></i>background<small>${byClass[-1].length} keyframes from ${D.bg_crops.toLocaleString()} background crops: floor, sky, walls, object parts</small></div><div class="bars"><div>Not an object class; competes with every object at detection time.</div></div>${tray(byClass[-1]," small")}</div>`;
+  $("drawer").addEventListener("click",e=>{const i=e.target.dataset&&e.target.dataset.i;if(i!==undefined){select(+i);$("map").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:"center"})}});
+  const shades=["#4fc1c6","#7c8dff","#f7e463","#f0603f"],T=D.coco.tasks,maxk=T[T.length-1].keyframes;
+  $("cil").innerHTML=T.map((t,i)=>{const seg=[0,1,2,3].map(b=>D.coco.classes.reduce((s,c)=>s+(b<=i?c.born[b]:0),0));
+    return `<div class="r"><span>After task ${t.t}</span><div class="track" style="width:${100*t.keyframes/maxk}%">${seg.map((v,b)=>v?`<i title="born in task ${b+1}: ${v}" style="width:${100*v/t.keyframes}%;background:${shades[b]}"></i>`:"").join("")}</div><span class="end">${t.keyframes} kf · ${(t.bytes/1048576).toFixed(1)} MB</span></div>`}).join("")+
+    `<div class="legend">${shades.map((c,b)=>`<span><i class="sw" style="background:${c}"></i>born in task ${b+1}</span>`).join("")}</div>`+
+    `<p class="sub">${T.slice(1).map(t=>`${t.earlier_identical} of ${t.earlier}`).join(", ")} earlier keyframes byte-identical after tasks 2, 3 and 4. Sizes are the f32 files; f16 is half.</p>`;
+  $("v2").textContent=`${T[3].earlier_identical} of ${T[3].earlier}`;
+  panel();
+}
+}
+</script>

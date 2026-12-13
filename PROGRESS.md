@@ -1,10 +1,14 @@
 # Progress report: Open-World Keyframe Detection
 
-## December 13, 2026 · Local study
+## December 13, 2026 · Full test coverage with pilot training
+
+The [four-task evaluation](docs/full_test.md) covered all 9,119 unique ORE test images, preserving all 10,246 published entries. Both keyframe configurations and all six baselines finished. The local audit matched all three tables downloaded from Modal. Training still omits VOC 2012 and samples COCO. A full training run requires additional features and a separate evaluation.
+
+### Earlier local pilot
 
 The [local study](docs/local_study.md) ran the memory, all six baselines, paired replay budgets, growth, dimension, threshold and ranking comparisons across all four tasks. The [eight-page report](output/pdf/keyframe.pdf) covers the findings. The presentation and the image demo are described in the study guide.
 
-**Partial benchmark coverage.** The pilot covers 2,248 of 9,119 unique ORE test images. Training omits VOC 2012 and samples COCO. The full benchmark still needs the remaining raw data, cache and a separate run. The older Explorer status and completion estimates below are historical.
+The pilot covered 2,248 of 9,119 unique ORE test images. The Explorer status and completion estimates below are historical.
 
 ## Archive from November 30
 
