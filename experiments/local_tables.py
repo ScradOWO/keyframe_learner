@@ -19,6 +19,7 @@ from pick_config import rows_of
 DESIGN = dict(ref=3, simple=1, knn=1, linear=3, K32=3, K64=3, one=3, q4=3, q8=3, fullwidth=3, rules=3)
 FULL_TEST = {k: DESIGN[k] for k in ("ref", "fullwidth", "simple", "knn", "linear")}
 PARALLEL = dict(ref=3, fullwidth=3, ncm=1, slda=1, knn=1, linear_joint=3, linear_ft=3, linear_replay=3)
+EXPLORER = dict(ref=3, fullwidth=3, linear_replay=3)
 GROUP = dict(ncm="simple", slda="simple", linear_joint="linear", linear_ft="linear", linear_replay="linear")
 FIELDS = ("known_map50", "prev_map50", "curr_map50", "u_recall", "unknown_ap50", "a_ose", "wi",
           "total_bytes", "total_bytes_with_deltas", "checkpoint_bytes", "checkpoint_bytes_with_deltas",
@@ -32,6 +33,24 @@ def write(path, rows):
         w = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
         w.writeheader()
         w.writerows(rows)
+
+
+def check_explorer(name, cfg, shards, rows):
+    """Reject pilot training, a partial test cache, or a different ranking and memory setup."""
+    if shards != {"q2_t1": list(range(312)), "q3_coco": list(range(1910))}:
+        raise ValueError("Incomplete Explorer training shards")
+    width, q = (768, 4) if name == "fullwidth" else (256, 16)
+    method = "linear_replay_matched" if name == "linear_replay" else f"keyframe_K{width}_r16_dl"
+    if (cfg["kf_K"], cfg["kf_q"], cfg["obj_train_shards"], cfg["fixed_alpha"]) != (width, q, 60, True):
+        raise ValueError("Unexpected Explorer configuration")
+    alphas = {0.5} if name == "fullwidth" else {0.5, 1.0}
+    if {(r["task"], r["obj_alpha"]) for r in rows} != {(t, a) for t in range(1, 5) for a in alphas}:
+        raise ValueError("Incomplete Explorer rankings")
+    for r in rows:
+        boxes = (37594, 109847, 109291, 132689)[int(r["task"]) - 1]
+        if (r["method"], r["learn_boxes"], r["proposals"], r["threshold_rule"], r["accept"],
+                r["objectness"]) != (method, boxes, 763155, "share", 0.95, "geom+feat"):
+            raise ValueError("Unexpected Explorer metrics or coverage")
 
 
 def aggregate(runs, design=DESIGN):
@@ -56,6 +75,8 @@ def aggregate(runs, design=DESIGN):
                 k = (row["method"], row["threshold_rule"], float(row["obj_alpha"]), int(row["task"]))
                 aps[k][row["class"]] = float(row["ap50"])
             rows = rows_of(d)
+            if design == EXPLORER:
+                check_explorer(name, config["config"], current[0], rows)
             expected = {"linear":24, "simple":16, "ref":8, "knn":8, "rules":12}.get(name, 4)
             if name in GROUP:
                 expected = 8
@@ -110,11 +131,14 @@ def main():
     """Make one row per result cell and one cost summary per method."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("runs", type=Path)
-    ap.add_argument("--full-test", action="store_true", help="require the entire ORE list for both memories and six baselines")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--full-test", action="store_true", help="require the entire ORE list for both memories and six baselines")
+    mode.add_argument("--explorer", action="store_true", help="full Explorer training, both memories and matched replay")
     a = ap.parse_args()
     full_design = PARALLEL if a.full_test and latest(a.runs, "linear_joint", 0) else FULL_TEST
-    table, manifest = aggregate(a.runs, full_design if a.full_test else DESIGN)
-    if len(table) != (60 if a.full_test else 92):
+    design = EXPLORER if a.explorer else full_design if a.full_test else DESIGN
+    table, manifest = aggregate(a.runs, design)
+    if len(table) != (20 if a.explorer else 60 if a.full_test else 92):
         raise ValueError("unexpected number of result cells")
     out = a.runs / "tables"
     out.mkdir(exist_ok=True)
@@ -126,13 +150,14 @@ def main():
     coverage = [dict(published_unique=len(set(published)), published_lines=len(published),
           evaluated_unique=len(set_ids), evaluated_lines=len(ids), voc07=sum(C.image_source(i)=="voc07" for i in set_ids),
           coco=sum(C.image_source(i)=="coco" for i in set_ids))]
-    if a.full_test:
+    if a.full_test or a.explorer:
         if ids != published:
             raise ValueError("Full test set required, including repeated IDs")
         write(out / "study.csv", table)
         write(out / "coverage.csv", coverage)
         write(out / "runs.csv", manifest)
-        print(f"Full test / pilot training. {len(set_ids):,} images, {len(manifest)} runs. Results in {out}")
+        training = "Explorer" if a.explorer else "pilot"
+        print(f"Full test / {training} training. {len(set_ids):,} images, {len(manifest)} runs. Results in {out}")
         print(f"{'Task 4, alpha 0.5':<30} {'mAP50':>8} {'MB':>8} {'T1 loss':>9}")
         for r in table:
             if r["task"] == 4 and r["alpha"] == .5:

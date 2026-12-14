@@ -5,14 +5,22 @@ set -euo pipefail
 export KF_ROOT="$PWD/datasets/ore_pilot" KF_RESULTS="${KF_RESULTS:-$PWD/results/local}"
 export OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
 test_shards=45
+obj_shards=95
 extra=()
 if [[ ${3:-} == --full-test ]]; then
     export KF_ROOT="$PWD/datasets/ore_full_test" KF_RESULTS="$PWD/results/full_test"
     test_shards=$((45 + 6871))
     extra=(--require-full-test)
 fi
+queues=(q2_t1:95 q1_val:27 q0_test:"$test_shards" q3_coco:72)
+if [[ ${3:-} == --explorer ]]; then
+    export KF_ROOT="$PWD/datasets/ore_explorer" KF_RESULTS="$PWD/results/explorer"
+    queues=(q2_t1:312 q1_val:80 q0_test:183 q3_coco:1910)
+    obj_shards=60
+    extra=(--require-full-test)
+fi
 mkdir -p "$KF_RESULTS"
-for entry in q2_t1:95 q1_val:27 q0_test:"$test_shards" q3_coco:72; do
+for entry in "${queues[@]}"; do
     files=("$KF_ROOT/cache/${entry%:*}"/*.done)
     if [[ ${#files[@]} != "${entry#*:}" ]]; then echo "Incomplete cache $entry" >&2; exit 1; fi
 done
@@ -20,7 +28,7 @@ done
 run_model() {
     local name=$1 methods=$2 alpha=$3
     shift 3
-    .venv/bin/python baselines/run_baselines.py --methods "$methods" --objectness geom+feat --obj-train-shards 95 \
+    .venv/bin/python baselines/run_baselines.py --methods "$methods" --objectness geom+feat --obj-train-shards "$obj_shards" \
         --obj-keep 1 --obj-alpha "$alpha" --fixed-alpha --kf-K 256 --tasks 4 --name "$name" --seed "$seed" "${extra[@]}" "$@"
 }
 # Independent jobs may be launched separately. A replay job needs its own seed's finished reference first.

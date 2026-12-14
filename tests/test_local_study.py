@@ -18,11 +18,28 @@ import extend_test
 import colab_test
 import colab_worker
 import modal_cache
+import local_tables
 import run_baselines as run
 import summarize
 
 
 class LocalStudy(unittest.TestCase):
+    def test_explorer_coverage(self):
+        """Reject pilot proposals and partial training even when test image IDs match."""
+        cfg = dict(kf_K=768, kf_q=4, obj_train_shards=60, fixed_alpha=True)
+        shards = {"q2_t1": list(range(312)), "q3_coco": list(range(1910))}
+        rows = [dict(task=t, learn_boxes=n, obj_alpha=.5, proposals=763155, method="keyframe_K768_r16_dl",
+                     threshold_rule="share", accept=.95, objectness="geom+feat")
+                for t, n in enumerate((37594, 109847, 109291, 132689), 1)]
+        local_tables.check_explorer("fullwidth", cfg, shards, rows)
+        with self.assertRaises(ValueError):
+            local_tables.check_explorer("fullwidth", cfg, shards, rows[:-1])
+        with self.assertRaises(ValueError):
+            local_tables.check_explorer("fullwidth", cfg, dict(shards, q2_t1=list(range(95))), rows)
+        rows[0]["proposals"] = 763146
+        with self.assertRaises(ValueError):
+            local_tables.check_explorer("fullwidth", cfg, shards, rows)
+
     def test_modal_snapshot(self):
         """Upload only the project index and complete shards, keeping the pending IDs stable."""
         with tempfile.TemporaryDirectory() as tmp:

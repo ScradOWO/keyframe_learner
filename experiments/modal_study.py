@@ -1,4 +1,4 @@
-"""Resume the full ORE test extension on Modal using the original pilot training cache.
+"""Evaluate the ORE test set with pilot or full Explorer training on separate Modal volumes.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
 import json
@@ -21,7 +21,8 @@ if modal.is_local():
     root = Path(__file__).resolve().parents[1]
     for name in ("common.py", "extract.py", "colab_worker.py"):
         image = image.add_local_file(root / "pipeline" / name, "/work/pipeline/" + name)
-    image = image.add_local_file(root / "results/modal/jobs.json", "/work/jobs.json")
+    if (root / "results/modal/jobs.json").is_file():
+        image = image.add_local_file(root / "results/modal/jobs.json", "/work/jobs.json")
 
 
 def jobs():
@@ -146,7 +147,29 @@ if modal.is_local():
         eval_image = eval_image.add_local_file(root / name, "/work/" + name)
 
 workdir = Path("/work")
-runs = workdir / "results/full_test"
+explorer_volume = modal.Volume.from_name("keyframe-ore-explorer-v1")
+explorer_mount = {str(data): explorer_volume}
+
+
+def unpack_explorer(sha256):
+    """Verify the uploaded evaluation subset before reusing it in this container."""
+    import hashlib
+    import shutil
+    import zipfile
+    target = workdir / "datasets/ore_explorer"
+    ready = target / ".ready"
+    if ready.exists():
+        if ready.read_text() != sha256:
+            raise ValueError("Unexpected Explorer snapshot")
+        return
+    archive = workdir / "cache.zip"
+    shutil.copyfile(data / archive.name, archive)
+    with archive.open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != sha256:
+            raise ValueError("Explorer upload checksum mismatch")
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(target)
+    ready.write_text(sha256)
 
 
 def unpack_cache():
@@ -174,18 +197,24 @@ def unpack_cache():
     (target / ".ready").touch()
 
 
-def run_one(name, seed, commit):
+def run_one(name, seed, commit, sha256=None):
     """Run a single original job and make only completed result directories resumable."""
     import os
     import shutil
     import subprocess
     import zipfile
+    storage = explorer_volume if sha256 else volume
+    runs = workdir / "results" / ("explorer" if sha256 else "full_test")
+    mode = "--explorer" if sha256 else "--full-test"
     dest = data / f"runs/{name}-{seed}.zip"
     if dest.is_file():
         print("Reusing", dest)
         return str(dest)
     print("Preparing", name, seed)
-    unpack_cache()
+    if sha256:
+        unpack_explorer(sha256)
+    else:
+        unpack_cache()
     python = workdir / ".venv/bin/python"
     if not python.exists():
         python.parent.mkdir(parents=True, exist_ok=True)
@@ -195,12 +224,12 @@ def run_one(name, seed, commit):
         shutil.copyfile(workdir / "memory/target/release/kfmem", binary)
         binary.chmod(0o755)
     if name == "linear_replay":
-        volume.reload()
+        storage.reload()
         with zipfile.ZipFile(data / f"runs/ref-{seed}.zip") as z:
             z.extractall(runs)
-    subprocess.run(["bash", "experiments/local_study.sh", name, str(seed), "--full-test"],
+    subprocess.run(["bash", "experiments/local_study.sh", name, str(seed), mode],
                    cwd=workdir, check=True, env=dict(os.environ, KF_GIT_COMMIT=commit,
-                                                    KF_MEM_BIN=str(binary), KFMEM_THREADS="4"))
+                                                    KF_MEM_BIN=str(binary), KFMEM_THREADS="6" if sha256 else "4"))
     folder, = runs.glob(f"*_{name}_s{seed}")
     if "done in " not in (folder / "run.log").read_text():
         raise RuntimeError(f"Incomplete run in {folder}")
@@ -208,7 +237,7 @@ def run_one(name, seed, commit):
     tmp = dest.with_suffix(".part")
     shutil.copyfile(archive, tmp)
     tmp.replace(dest)
-    volume.commit()
+    storage.commit()
     return str(dest)
 
 
@@ -232,9 +261,6 @@ def torch_job(name, seed, commit):
 @app.function(image=eval_image, volumes=mount, memory=1024, timeout=6500, retries=0, scaledown_window=2)
 def evaluate(commit: str):
     """Run independent methods concurrently. Only replay needs its paired reference first."""
-    import shutil
-    import subprocess
-    import zipfile
     if len(commit) != 40 or not all(c in "0123456789abcdef" for c in commit):
         raise ValueError("Pass the full source commit hash")
     expected = {part(b) for b in batches()}
@@ -248,26 +274,78 @@ def evaluate(commit: str):
         print(f"Waiting for extraction | {len(saved)}/{len(expected)} checkpoints")
         time.sleep(30)
         volume.reload()
+    run_study(commit)
+
+
+# The full training queues require more RAM during the T1 object-space fit.
+explorer_resources = dict(resources, volumes=explorer_mount, cpu=(4, 6), memory=(16384, 32768), timeout=3000)
+
+
+@app.function(**explorer_resources, max_containers=6)
+def explorer_memory(name, seed, commit, sha256):
+    """Fit and score one Rust memory on the complete training split."""
+    return run_one(name, seed, commit, sha256)
+
+
+@app.function(**explorer_resources, gpu="T4", max_containers=3)
+def explorer_replay(name, seed, commit, sha256):
+    """Match the reference memory budget for the same seed and task."""
+    return run_one(name, seed, commit, sha256)
+
+
+@app.function(image=eval_image, volumes=explorer_mount, memory=2048, timeout=6500, retries=0, scaledown_window=2)
+def explorer(commit: str, sha256: str):
+    """Pin the cache and source so a resumed run cannot mix different studies."""
+    import re
+    if not re.fullmatch("[0-9a-f]{40}", commit) or not re.fullmatch("[0-9a-f]{64}", sha256):
+        raise ValueError("Pass the source commit and Explorer archive SHA-256")
+    if not (data / "cache.zip").is_file():
+        raise FileNotFoundError("Upload cache.zip to the Explorer volume first")
+    manifest = data / "snapshot.json"
+    snapshot = dict(commit=commit, sha256=sha256)
+    if manifest.exists():
+        if json.loads(manifest.read_text()) != snapshot:
+            raise ValueError("Different source or cache on the Explorer volume")
+    else:
+        manifest.write_text(json.dumps(snapshot))
+    run_study(commit, sha256)
+
+
+def run_study(commit, sha256=None):
+    """Run independent methods concurrently, then audit and publish completed archives."""
+    import shutil
+    import subprocess
+    import zipfile
+    storage = explorer_volume if sha256 else volume
+    cpu, gpu = (explorer_memory, explorer_replay) if sha256 else (cpu_job, torch_job)
+    args = (commit, sha256) if sha256 else (commit,)
+    study = "explorer" if sha256 else "full_test"
+    runs = workdir / "results" / study
     (data / "runs").mkdir(exist_ok=True)
-    volume.commit()
-    refs = [cpu_job.spawn("ref", s, commit) for s in range(3)]
-    others = [cpu_job.spawn("fullwidth", s, commit) for s in range(3)]
-    others += [cpu_job.spawn(name, 0, commit) for name in ("ncm", "slda")]
-    others.append(torch_job.spawn("knn", 0, commit))
-    others += [torch_job.spawn(name, s, commit) for name in ("linear_joint", "linear_ft") for s in range(3)]
+    storage.commit()
+    refs = [cpu.spawn("ref", s, *args) for s in range(3)]
+    others = [cpu.spawn("fullwidth", s, *args) for s in range(3)]
+    if not sha256:
+        others += [cpu_job.spawn(name, 0, commit) for name in ("ncm", "slda")]
+        others.append(torch_job.spawn("knn", 0, commit))
+        others += [torch_job.spawn(name, s, commit) for name in ("linear_joint", "linear_ft") for s in range(3)]
     archives = []
     for seed, ref in enumerate(refs):
         archives.append(ref.get())
-        others.append(torch_job.spawn("linear_replay", seed, commit))
+        others.append(gpu.spawn("linear_replay", seed, *args))
     archives.extend(call.get() for call in others)
-    volume.reload()
+    storage.reload()
     for archive in archives:
         with zipfile.ZipFile(archive) as z:
             z.extractall(runs)
-    subprocess.run([sys.executable, "experiments/local_tables.py", str(runs), "--full-test"],
+    if sha256:
+        shutil.copyfile(data / "snapshot.json", runs / "snapshot.json")
+    mode = "--explorer" if sha256 else "--full-test"
+    subprocess.run([sys.executable, "experiments/local_tables.py", str(runs), mode],
                    cwd=workdir, check=True)
-    archive = shutil.make_archive(str(workdir / "full_test"), "zip", runs)
-    shutil.copyfile(archive, data / "full_test.part")
-    (data / "full_test.part").replace(data / "full_test.zip")
-    volume.commit()
-    print("Audited results saved to full_test.zip")
+    archive = shutil.make_archive(str(workdir / study), "zip", runs)
+    tmp = data / f"{study}.part"
+    shutil.copyfile(archive, tmp)
+    tmp.replace(data / f"{study}.zip")
+    storage.commit()
+    print(f"Audited results saved to {study}.zip")
