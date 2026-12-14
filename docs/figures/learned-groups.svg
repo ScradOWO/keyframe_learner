@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="615" viewBox="0 0 1200 615" role="img" aria-labelledby="title desc">
+  <!-- Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · 2026-12-14 -->
+  <title id="title">How many keyframes did the model keep?</title>
+  <desc id="desc">Each segment is one frozen keyframe. The reference model used one for 5,581 apple crops, two for 5,538 pizza crops, three for 10,964 umbrellas and four for 19,591 cups.</desc>
+  <style>
+    text { font-family: 'Liberation Sans', Arial, sans-serif; fill: #132e41; font-size: 23px }
+    .title { font-size: 37px; font-weight: 700; letter-spacing: -0.6px }
+    .label { font-weight: 700; font-size: 25px }
+    .lead { font-size: 23px; fill: #435d6c }
+    .tag { font-size: 17px; font-weight: 700; letter-spacing: 2px; fill: #006958 }
+    .note { font-size: 20px; fill: #435d6c }
+    .teal { fill: #006958 }
+    .warn { fill: #aa4217 }
+    .white { fill: #ffffff }
+    .rule { stroke: #cddcde; stroke-width: 1.5 }
+  </style>
+  <rect width="1200" height="615" fill="#f8faf8"/>
+  <text x="48" y="48" class="tag">04    /    MEASURED    •    TASK 4    /    SEED 0</text>
+  <text x="46" y="99" class="title">How many keyframes did the model keep?</text>
+  <text x="48" y="140" class="lead">Each segment is one frozen keyframe. Its width shows its share of the training crops in that class.</text>
+  <text class="tag" x="49" y="205">CLASS</text>
+  <text class="tag" x="282" y="205" text-anchor="end">CROPS</text>
+  <text class="tag" x="311" y="205">CROPS PER KEYFRAME</text>
+  <text class="tag" x="1153" y="205" text-anchor="end">KEYFRAMES</text>
+  <path class="rule" d="M48 220H1152"/>
+  <g transform="translate(0 265)">
+    <g transform="translate(71 0)"><path d="M1 -13 Q5 -19 -1 -24" fill="none" stroke="#6a4b36" stroke-width="3"/>
+<path d="M2 -18 Q4 -30 18 -27 Q18 -17 2 -18" fill="#00816a"/>
+<path d="M0 -12 C-32 -27 -19 28 -5 21 Q0 19 5 21 C22 29 33 -29 0 -12Z" fill="#d84938"/>
+<path d="M-12 -2 Q-12 -8 -6 -9" stroke="#ffcea0" stroke-linecap="round" stroke-width="3" fill="none"/></g>
+    <text x="103" y="8" font-weight="bold" style="font-size:21px">Apple</text>
+    <text x="285" y="8" text-anchor="end" style="font-size:21px">5,581</text>
+    <rect x="310.00" y="-24" width="693.00" height="48" fill="#075c53"/>
+    <text class="white" x="656.50" y="8" text-anchor="middle" font-weight="bold">5,581</text>
+    <text class="label" x="1102" y="8" text-anchor="middle">1</text>
+  </g>
+  <g transform="translate(0 340)">
+    <g transform="translate(71 0)"><path d="M-24 -14 Q-4 -29 23 -13 L-3 24Z" fill="#e7ab40"/>
+<path d="M-22 -14 Q-4 -26 21 -13" stroke="#af5324" fill="none" stroke-width="7" stroke-linecap="round"/>
+<g fill="#be3c23"><circle cx="-10" cy="-6" r="4"/><circle cx="7" cy="-6" r="4"/><circle cx="-3" cy="7" r="4"/></g></g>
+    <text x="103" y="8" font-weight="bold" style="font-size:21px">Pizza</text>
+    <text x="285" y="8" text-anchor="end" style="font-size:21px">5,538</text>
+    <rect x="310.00" y="-24" width="235.91" height="48" fill="#075c53"/>
+    <text class="white" x="427.96" y="8" text-anchor="middle" font-weight="bold">1,901</text>
+    <rect x="548.91" y="-24" width="454.09" height="48" fill="#287dab"/>
+    <text class="white" x="775.96" y="8" text-anchor="middle" font-weight="bold">3,637</text>
+    <text class="label" x="1102" y="8" text-anchor="middle">2</text>
+  </g>
+  <g transform="translate(0 415)">
+    <g transform="translate(71 0)"><path d="M0 -21 V16 A5 5 0 0 1 -10 16" stroke="#132e41" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+<path d="M-26 0 Q-24 -18 0 -18 Q24 -18 26 0 Q20 -5 13 0 Q6 -5 0 0 Q-6 -5 -13 0 Q-20 -5 -26 0" fill="#00877a"/>
+<path d="M0 -18 Q-12 -15 -13 0 Q-6 -5 0 0Z" fill="#67bfac"/></g>
+    <text x="103" y="8" font-weight="bold" style="font-size:21px">Umbrella</text>
+    <text x="285" y="8" text-anchor="end" style="font-size:21px">10,964</text>
+    <rect x="310.00" y="-24" width="221.09" height="48" fill="#075c53"/>
+    <text class="white" x="420.54" y="8" text-anchor="middle" font-weight="bold">3,530</text>
+    <rect x="534.09" y="-24" width="237.97" height="48" fill="#287dab"/>
+    <text class="white" x="653.07" y="8" text-anchor="middle" font-weight="bold">3,796</text>
+    <rect x="775.06" y="-24" width="227.94" height="48" fill="#584d8b"/>
+    <text class="white" x="889.03" y="8" text-anchor="middle" font-weight="bold">3,638</text>
+    <text class="label" x="1102" y="8" text-anchor="middle">3</text>
+  </g>
+  <g transform="translate(0 490)">
+    <g transform="translate(71 0)"><path d="M14 -8 Q33 -10 24 4 Q22 9 12 8" stroke="#316891" fill="none" stroke-width="4"/>
+<path d="M-21 -13 H17 Q17 19 6 19 H-9 Q-21 19 -21 -13" fill="#448eb6"/>
+<ellipse cx="-2" cy="-13" rx="19" ry="5" fill="#c9e6ef"/>
+<ellipse cx="-2" cy="-12" rx="15" ry="3" fill="#7d4830"/>
+<path d="M-15 -5 L-13 7" stroke="#9ed9ea" stroke-width="3" stroke-linecap="round"/></g>
+    <text x="103" y="8" font-weight="bold" style="font-size:21px">Cup</text>
+    <text x="285" y="8" text-anchor="end" style="font-size:21px">19,591</text>
+    <rect x="310.00" y="-24" width="182.77" height="48" fill="#075c53"/>
+    <text class="white" x="401.38" y="8" text-anchor="middle" font-weight="bold">5,229</text>
+    <rect x="495.77" y="-24" width="156.73" height="48" fill="#287dab"/>
+    <text class="white" x="574.13" y="8" text-anchor="middle" font-weight="bold">4,496</text>
+    <rect x="655.50" y="-24" width="167.78" height="48" fill="#584d8b"/>
+    <text class="white" x="739.38" y="8" text-anchor="middle" font-weight="bold">4,807</text>
+    <rect x="826.27" y="-24" width="176.73" height="48" fill="#9f481c"/>
+    <text class="white" x="914.64" y="8" text-anchor="middle" font-weight="bold">5,059</text>
+    <text class="label" x="1102" y="8" text-anchor="middle">4</text>
+  </g>
+  <path class="rule" d="M48 535H1152"/>
+  <text class="note" x="48" y="568">Apple and pizza have nearly equal training counts, yet the learner kept different numbers of keyframes.</text>
+  <text class="note" x="48" y="596">Reference model, state4.kfm, K = 256, q = 16. Colors distinguish groups within each row.</text>
+</svg>

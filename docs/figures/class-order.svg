@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-labelledby="title desc">
+  <!-- Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · 2026-12-14 -->
+  <title id="title">When can the detector name each object?</title>
+  <desc id="desc">A plant is known from task 1, a backpack from task 2, an apple from task 3 and a laptop from task 4. Each earlier class stays in the label set.</desc>
+  <style>
+    text { font-family: 'Liberation Sans', Arial, sans-serif; fill: #132e41; font-size: 23px }
+    .title { font-size: 37px; font-weight: 700; letter-spacing: -0.6px }
+    .label { font-weight: 700; font-size: 25px }
+    .lead { font-size: 23px; fill: #435d6c }
+    .tag { font-size: 17px; font-weight: 700; letter-spacing: 2px; fill: #006958 }
+    .note { font-size: 20px; fill: #435d6c }
+    .teal { fill: #006958 }
+    .warn { fill: #aa4217 }
+    .white { fill: #ffffff }
+    .rule { stroke: #cddcde; stroke-width: 1.5 }
+  </style>
+  <rect width="1200" height="640" fill="#f8faf8"/>
+  <text x="48" y="48" class="tag">01    /    BENCHMARK SPLIT</text>
+  <text x="46" y="99" class="title">When can the detector name each object?</text>
+  <text x="48" y="140" class="lead">Each task introduces 20 classes. These four examples follow the actual M-OWODB class order.</text>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48 310 H1152" stroke="#b1c7c4" stroke-width="3"/>
+    <g transform="translate(310 307)">
+      <path d="M0 -48 Q-6 -114 17 -137 M-2 -51 Q-4 -83 -44 -100 M0 -58 Q8 -87 41 -93" stroke="#236451" stroke-width="5" fill="none"/>
+      <path d="M-3 -99 Q-42 -126 -68 -104 Q-46 -65 -3 -84Z" fill="#008673"/>
+      <path d="M-1 -66 Q23 -124 64 -96 Q52 -59 -1 -66" fill="#4fa677"/>
+      <path d="M7 -108 Q1 -147 45 -150 Q54 -112 7 -108" fill="#10634e"/>
+      <path d="M-3 -76 Q-48 -82 -55 -52 Q-21 -45 -3 -76" fill="#72bd8f"/>
+      <path d="M-39 -53 L-31 -4 Q-30 2 -20 2 H20 Q30 2 31 -4 L39 -53" fill="#cc6040"/>
+      <path d="M6 -49 H36 L28 -1 H2Z" fill="#ab4b35"/>
+      <rect x="-44" y="-58" width="88" height="14" rx="4" fill="#ef9363"/>
+    </g>
+    <g transform="translate(552 307)">
+      <rect x="-14" y="-134" width="28" height="30" rx="12" stroke="#152f45" stroke-width="7" fill="none"/>
+      <path d="M-45 -78 Q-83 -30 -56 -12 H52 Q80 -30 45 -85" stroke="#173b50" stroke-width="12" fill="none"/>
+      <path d="M-51 -10 Q-56 -120 -9 -121 H10 Q56 -120 51 -10 Q50 1 39 1 H-39 Q-51 1 -51 -10" fill="#336e9b"/>
+      <path d="M-42 -73 Q-39 -112 0 -112 Q37 -112 42 -73" fill="none" stroke="#173b50" stroke-width="4"/>
+      <path d="M36 -86 V-70" stroke="#ffbf6a" stroke-width="5"/>
+      <path d="M0 -88 l13 12 -13 11 -13 -11Z" fill="#fac078"/>
+      <rect x="-39" y="-51" width="78" height="41" rx="10" fill="#1b4668"/>
+      <path d="M-31 -40 H31" stroke="#97cce1" stroke-width="3"/>
+      <path d="M-20 -40 v11" stroke="#ffbd68" stroke-width="5"/>
+    </g>
+    <g transform="translate(794 307)">
+      <path d="M0 -65 Q10 -89 -6 -101" fill="none" stroke="#614435" stroke-width="6"/>
+      <path d="M4 -84 Q9 -112 39 -106 Q37 -85 4 -84" fill="#00816a"/>
+      <path d="M1 -73 C-56 -98 -48 -27 -23 -4 Q-17 4 0 -1 Q16 5 24 -6 C53 -42 48 -92 1 -73Z" fill="#d34936"/>
+      <path d="M21 -76 C37 -53 16 -5 2 -1 Q19 5 25 -7 C48 -29 53 -79 21 -76" fill="#af302e"/>
+      <path d="M-26 -47 Q-28 -59 -16 -64" stroke="#ffd1a8" stroke-width="6" fill="none"/>
+    </g>
+    <g transform="translate(1036 307)">
+      <rect x="-82" y="-113" width="164" height="104" rx="8" fill="#142f44"/>
+      <rect x="-75" y="-104" width="150" height="87" rx="3" fill="#a8ddda"/>
+      <path d="M-75 -47 L-29 -83 L29 -17 H-75Z" fill="#53ab9e"/>
+      <circle cx="38" cy="-77" r="14" fill="#fff2b2"/>
+      <path d="M-17 -17 L32 -57 L75 -31 V-17Z" fill="#218479"/>
+      <path d="M-99 -11 H99 Q99 1 88 1 H-88 Q-99 1 -99 -11" fill="#728da0"/>
+      <rect x="-22" y="-11" width="44" height="5" rx="2" fill="#d0dce1"/>
+    </g>
+  </g>
+  <g text-anchor="middle">
+    <text class="label" x="310" y="346">Potted plant</text>
+    <text class="label" x="552" y="346">Backpack</text>
+    <text class="label" x="794" y="346">Apple</text>
+    <text class="label" x="1036" y="346">Laptop</text>
+  </g>
+  <path class="rule" d="M48 365H1152"/>
+  <text x="48" y="400" class="label">Task 1</text>
+  <g text-anchor="middle">
+    <text x="310" y="400" class="teal label">New class</text>
+    <text x="552" y="400" class="note">Unknown</text>
+    <text x="794" y="400" class="note">Unknown</text>
+    <text x="1036" y="400" class="note">Unknown</text>
+  </g>
+  <path class="rule" d="M48 417H1152"/>
+  <text x="48" y="452" class="label">Task 2</text>
+  <g text-anchor="middle">
+    <text x="310" y="452" class="teal">Known</text>
+    <text x="552" y="452" class="teal label">New class</text>
+    <text x="794" y="452" class="note">Unknown</text>
+    <text x="1036" y="452" class="note">Unknown</text>
+  </g>
+  <path class="rule" d="M48 469H1152"/>
+  <text x="48" y="504" class="label">Task 3</text>
+  <g text-anchor="middle">
+    <text x="310" y="504" class="teal">Known</text>
+    <text x="552" y="504" class="teal">Known</text>
+    <text x="794" y="504" class="teal label">New class</text>
+    <text x="1036" y="504" class="note">Unknown</text>
+  </g>
+  <path class="rule" d="M48 521H1152"/>
+  <text x="48" y="556" class="label">Task 4</text>
+  <g text-anchor="middle">
+    <text x="310" y="556" class="teal">Known</text>
+    <text x="552" y="556" class="teal">Known</text>
+    <text x="794" y="556" class="teal">Known</text>
+    <text x="1036" y="556" class="teal label">New class</text>
+  </g>
+  <path class="rule" d="M48 573 H1152"/>
+  <text x="48" y="615" class="note">The table shows which labels are available. A model can still miss or misclassify an object.</text>
+</svg>

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="612" viewBox="0 0 1200 612" role="img" aria-labelledby="title desc">
+  <!-- Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · 2026-12-14 -->
+  <title id="title">Why two equally distant crops can score differently</title>
+  <desc id="desc">In this illustrative surfboard group, the green query is two units along a common direction and the orange query is two units across it. The first costs 1.72 bits, the other 12.54. The toy cutoff is 5 bits.</desc>
+  <style>
+    text { font-family: 'Liberation Sans', Arial, sans-serif; fill: #132e41; font-size: 23px }
+    .title { font-size: 37px; font-weight: 700; letter-spacing: -0.6px }
+    .label { font-weight: 700; font-size: 25px }
+    .lead { font-size: 23px; fill: #435d6c }
+    .tag { font-size: 17px; font-weight: 700; letter-spacing: 2px; fill: #006958 }
+    .note { font-size: 20px; fill: #435d6c }
+    .teal { fill: #006958 }
+    .warn { fill: #aa4217 }
+    .white { fill: #ffffff }
+    .rule { stroke: #cddcde; stroke-width: 1.5 }
+  </style>
+  <rect width="1200" height="612" fill="#f8faf8"/>
+  <text x="48" y="48" class="tag">02    /    TOY FEATURE SPACE</text>
+  <text x="46" y="99" class="title">Why two equally distant crops can score differently</text>
+  <text class="lead" x="48" y="140">The anchor is the center of one surfboard group. The long axis shows how its features usually vary.</text>
+  <g>
+    <path d="M70 377 H660 M360 179 V534" stroke="#bdcfd1" stroke-dasharray="6 7" stroke-width="1.8"/>
+    <ellipse cx="360" cy="377" rx="282.58" ry="70.645" stroke="#07887b" stroke-width="2" fill="#dff3ec"/>
+    <circle cx="126" cy="370" r="5.5" fill="#60b5a3"/>
+    <circle cx="151" cy="395" r="5.5" fill="#60b5a3"/>
+    <circle cx="188" cy="352" r="5.5" fill="#60b5a3"/>
+    <circle cx="223" cy="366" r="5.5" fill="#60b5a3"/>
+    <circle cx="238" cy="404" r="5.5" fill="#60b5a3"/>
+    <circle cx="259" cy="344" r="5.5" fill="#60b5a3"/>
+    <circle cx="274" cy="386" r="5.5" fill="#60b5a3"/>
+    <circle cx="289" cy="358" r="5.5" fill="#60b5a3"/>
+    <circle cx="306" cy="400" r="5.5" fill="#60b5a3"/>
+    <circle cx="325" cy="367" r="5.5" fill="#60b5a3"/>
+    <circle cx="338" cy="394" r="5.5" fill="#60b5a3"/>
+    <circle cx="378" cy="356" r="5.5" fill="#60b5a3"/>
+    <circle cx="390" cy="401" r="5.5" fill="#60b5a3"/>
+    <circle cx="413" cy="346" r="5.5" fill="#60b5a3"/>
+    <circle cx="424" cy="394" r="5.5" fill="#60b5a3"/>
+    <circle cx="449" cy="409" r="5.5" fill="#60b5a3"/>
+    <circle cx="456" cy="362" r="5.5" fill="#60b5a3"/>
+    <circle cx="468" cy="389" r="5.5" fill="#60b5a3"/>
+    <circle cx="498" cy="345" r="5.5" fill="#60b5a3"/>
+    <circle cx="505" cy="395" r="5.5" fill="#60b5a3"/>
+    <circle cx="536" cy="385" r="5.5" fill="#60b5a3"/>
+    <circle cx="548" cy="354" r="5.5" fill="#60b5a3"/>
+    <circle cx="583" cy="389" r="5.5" fill="#60b5a3"/>
+    <circle cx="601" cy="364" r="5.5" fill="#60b5a3"/>
+    <path d="M120 377 H595" stroke="#13796b" stroke-width="2.5"/>
+    <path d="M360 377 V257" stroke="#ad4214" stroke-width="3"/>
+    <path d="M360 377 H480" stroke="#005549" stroke-width="5"/>
+    <circle cx="360" cy="377" r="13" fill="#132e41" stroke="#fff" stroke-width="3"/>
+    <path d="M353 377 H367 M360 370 V384" stroke="#fff" stroke-width="2.5"/>
+    <path d="M480 362 L495 377 L480 392 L465 377Z" fill="#006958" stroke="#fff" stroke-width="2.5"/>
+    <rect x="348" y="245" width="24" height="24" fill="#c55321" stroke="#fff" stroke-width="2"/>
+    <text x="360" y="226" text-anchor="middle" class="label warn">B</text>
+    <text x="480" y="351" text-anchor="middle" class="label teal">A</text>
+    <path d="M356 393 L320 466 H262" stroke="#365268" stroke-width="1.8" fill="none"/>
+    <text class="note" x="182" y="473">Anchor</text>
+    <text class="note" x="69" y="524">The shaded area is the 5-bit acceptance region.</text>
+  </g>
+  <path class="rule" d="M687 190 V533"/>
+  <g transform="translate(755 186) rotate(16)">
+    <path d="M-13 52 Q-36 -28 0 -36 Q36 -28 13 52 Q0 44 -13 52Z" fill="#006958" transform="translate(0 27) scale(.72)"/>
+    <path d="M0 3 V61" stroke="#f9c164" stroke-width="4"/>
+    <path d="M-12 43 H12 M-11 50 H11" stroke="#fff" stroke-width="3"/>
+  </g>
+  <text x="795" y="215" class="label">Surfboard example</text>
+  <text x="795" y="248" class="lead">Both moves are 2 units.</text>
+  <text x="730" y="321" class="label teal">A   Along the group</text>
+  <text x="730" y="358">The cost is 1.72 bits.</text>
+  <text x="730" y="390" class="teal">The label stays surfboard.</text>
+  <text x="730" y="453" class="label warn">B   Across the group</text>
+  <text x="730" y="490">The cost is 12.54 bits.</text>
+  <text x="730" y="522" class="warn">The model returns unknown.</text>
+  <path class="rule" d="M48 551H1152"/>
+  <text x="48" y="589" class="note">This example assumes no other group fits better. The real cutoff comes from held-out calibration crops.</text>
+</svg>

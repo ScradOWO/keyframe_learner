@@ -8,6 +8,10 @@ Can a detector recognize familiar objects, flag unfamiliar ones and learn new cl
 
 The cheapest encoding wins. If even that encoding costs too much, the crop is unknown. The learner freezes old keyframes after each task. New classes can still win predictions on old objects.
 
+![The Task 4 model kept one keyframe for apples and two for pizzas despite nearly equal training counts.](docs/figures/learned-groups.svg)
+
+The [illustrated walkthrough](docs/figures/README.md) explains how classes become known, why direction matters and when the learner adds a keyframe. The [counts for all 80 classes](docs/results/keyframe_counts.csv) come from the bundled seed 0 checkpoint.
+
 ## Try it without the datasets
 
 Open [the interactive demo](docs/memory_demo.html) in a browser after downloading the project. Move the query, try **Empty gap**, then select **Close call** and switch tasks. The 2D examples illustrate nearest neighbor, class means and keyframes with synthetic inputs.
