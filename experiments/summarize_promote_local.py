@@ -26,11 +26,27 @@ KEEP = ("t1_after_T4", "all_after_T4", "objects81", "mb")
 
 
 def label(key):
+    """Name a column of the promotion tables.
+
+    Args:
+        key: ("clean", 0) for the ground-truth run, otherwise (k, budget).
+
+    Returns:
+        "ground truth" or "k=20, budget 5" (budget 0 reads "all").
+    """
     return "ground truth" if key == ("clean", 0) else f"k={key[0]}, budget {key[1] or 'all'}"
 
 
 def collect(out_dir):
-    """{(k, budget): {method: {column: [value per seed]}}}, {(k, budget): [promotion.json of each seed]}, files used."""
+    """Gather the promotion results in a folder.
+
+    Args:
+        out_dir: folder with clean_sN.txt and promote_kK_bB_sN.txt files (and feats/<name>/promotion.json beside them).
+
+    Returns:
+        (data, teacher, files). data: {key: {method: {column: [value per seed]}}}; teacher: {key: [promotion.json per seed]};
+        files: {key: [file names used]}; key is ("clean", 0) or (k, budget).
+    """
     data, teacher, files = defaultdict(lambda: defaultdict(lambda: defaultdict(list))), defaultdict(list), defaultdict(list)
     for path in sorted(glob.glob(os.path.join(out_dir, "*.txt"))):
         m = FILE.match(os.path.basename(path))
@@ -52,6 +68,16 @@ def collect(out_dir):
 
 
 def tables(data, teacher, files):
+    """Build the markdown: how well the simulated teacher named the clusters, then one table per metric.
+
+    Args:
+        data: first value returned by `collect`.
+        teacher: second value returned by `collect`.
+        files: third value returned by `collect`.
+
+    Returns:
+        str, markdown text ending with the list of files used.
+    """
     keys = sorted(k for k in data if k != ("clean", 0))
     cols = [("clean", 0)] + keys
     parts = []
@@ -85,6 +111,14 @@ def tables(data, teacher, files):
 
 
 def main():
+    """Command-line entry point: summarize a promotion sweep folder and print (and optionally save) the markdown.
+
+    Args:
+        None (reads sys.argv: OUT_DIR [--out FILE]).
+
+    Returns:
+        None. Exits with a message if no tables are found.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir")
     ap.add_argument("--out", default=None)

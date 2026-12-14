@@ -17,10 +17,44 @@ from test_noise_feats import build_src  # noqa: E402
 
 
 def write_flags(path, rows, claimed, other, saved, flagged):
+    """Write an old-format screen_flags.tsv (row, claimed, other, saved_bits, flagged).
+
+    Args:
+        path: feature folder to write into.
+        rows: row numbers compared.
+        claimed: claimed label of each row.
+        other: suggested label of each row.
+        saved: bits saved by the suggestion.
+        flagged: bool per row.
+
+    Returns:
+        None.
+    """
     with open(os.path.join(path, "screen_flags.tsv"), "w") as f:
         f.write("row\tclaimed\tother\tsaved_bits\tflagged\n")
         for r, c, o, s, fl in zip(rows, claimed, other, saved, flagged):
             f.write(f"{r}\t{c}\t{o}\t{s:.3f}\t{int(fl)}\n")
+
+
+def write_flags_z(path, rows, claimed, other, saved, z, flagged):
+    """Write a new-format screen_flags.tsv (with own_bits and own_z columns).
+
+    Args:
+        path: feature folder to write into.
+        rows: row numbers compared.
+        claimed: claimed label of each row.
+        other: suggested label of each row.
+        saved: bits saved by the suggestion.
+        z: own-label z-score of each row.
+        flagged: bool per row.
+
+    Returns:
+        None.
+    """
+    with open(os.path.join(path, "screen_flags.tsv"), "w") as f:
+        f.write("row\tclaimed\tother\tsaved_bits\town_bits\town_z\tflagged\n")
+        for r, c, o, s, zz, fl in zip(rows, claimed, other, saved, z, flagged):
+            f.write(f"{r}\t{c}\t{o}\t{s:.3f}\t0.000\t{zz:.3f}\t{int(fl)}\n")
 
 
 class ScreenReport(unittest.TestCase):
@@ -69,6 +103,19 @@ class ScreenReport(unittest.TestCase):
         self.assertAlmostEqual(rec["precision"], n / (n + 1))
         self.assertAlmostEqual(rec["recall_checked"], 1.0)             # every checked mislabelled row was caught
         self.assertAlmostEqual(rec["recall_all"], n / len(bad))        # but half of them were never checked
+
+    def test_own_outlier_column_gives_a_grid_that_removes_false_alarms(self):
+        rows = np.arange(len(self.clean))
+        saved = np.full(len(rows), 5.0)                     # the margin alone flags every row
+        z = np.where(self.truth, 4.0, -1.0)                 # but only the mislabelled ones are outliers for their label
+        write_flags_z(self.dst, rows, self.noisy, self.clean, saved, z, np.ones(len(rows), bool))
+        r = SR.report(self.src, self.dst)
+        self.assertLess(r["recorded"]["precision"], 1.0)
+        self.assertTrue(r["grid"])
+        for g in r["grid"]:
+            if g["own_z"] >= 0 and g["margin"] < 5.0:
+                self.assertEqual(g["precision"], 1.0)
+        self.assertIn("own-label outlier", SR.markdown(r))
 
     def test_sweep_trades_precision_for_recall(self):
         rng = np.random.default_rng(0)

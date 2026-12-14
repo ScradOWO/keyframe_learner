@@ -29,7 +29,14 @@ TABLES = [("t1_after_T4", "Accuracy on task-1 objects after task 4 (forgetting; 
 
 
 def parse_table(text):
-    """{method: {column: value, 'mb': size}} from the printed table; method names lose any (...) detail."""
+    """Read the table that cil_baselines.py prints.
+
+    Args:
+        text: the contents of one results .txt file.
+
+    Returns:
+        dict {method: {column: value, "mb": stored size}}; method names lose any "(...)" detail; unparsable lines are skipped.
+    """
     out = {}
     for line in text.splitlines():
         parts = line.split("|")
@@ -37,18 +44,30 @@ def parse_table(text):
             continue
         try:
             head = parts[0]
-            size = float(head[40:].strip())
+            m = re.search(r"\s(\d+\.\d+)\s*$", head)  # the size follows the name; a long name can run into the size column
+            if m is None:  # the header line, or a line that is not a method row
+                continue
+            size = float(m.group(1))
+            head = head[:m.start()]
             vals = [float(v) for v in parts[1].split() + parts[2].split() + parts[3].split()]
         except ValueError:
             continue
         if len(vals) != len(COLS):
             continue
-        name = re.sub(r"\s*\(.*$", "", head[:40].strip())
+        name = re.sub(r"\s*\(.*$", "", head.strip())
         out[name] = dict(zip(COLS, vals), mb=size)
     return out
 
 
 def mean_sd(vals):
+    """Format values as mean ± sample standard deviation.
+
+    Args:
+        vals: list of floats (one per seed).
+
+    Returns:
+        "71.9 ± 1.7 (n=3)", "71.9 (n=1)" for a single value, or "" for none.
+    """
     if not vals:
         return ""
     n, mu = len(vals), sum(vals) / len(vals)
@@ -59,7 +78,15 @@ def mean_sd(vals):
 
 
 def collect(out_dir):
-    """{(kind, rate): {method: {column: [value per seed]}}}; the clean run is ('clean', 0)."""
+    """Gather every results table in a folder, grouped by noise kind and rate.
+
+    Args:
+        out_dir: folder with clean_sN.txt and KIND_pRATE_sN.txt files.
+
+    Returns:
+        (data, files). data: {(kind, rate): {method: {column: [value per seed]}}}, the clean run being ("clean", 0).
+        files: {(kind, rate): [file names used]}.
+    """
     data, files = defaultdict(lambda: defaultdict(lambda: defaultdict(list))), defaultdict(list)
     for path in sorted(glob.glob(os.path.join(out_dir, "*.txt"))):
         m = FILE.match(os.path.basename(path))
@@ -78,6 +105,15 @@ def collect(out_dir):
 
 
 def tables(data, files):
+    """Build the markdown tables, one per metric, with a column per noise rate.
+
+    Args:
+        data: the first value returned by `collect`.
+        files: the second value returned by `collect`.
+
+    Returns:
+        str, markdown text ending with the list of files used.
+    """
     kinds = sorted({k for k, _ in data if k != "clean"})
     rates = sorted({r for k, r in data if k != "clean"})
     parts = []
@@ -98,6 +134,14 @@ def tables(data, files):
 
 
 def main():
+    """Command-line entry point: summarize a sweep folder and print (and optionally save) the markdown.
+
+    Args:
+        None (reads sys.argv: OUT_DIR [--out FILE]).
+
+    Returns:
+        None. Exits with a message if no tables are found.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir")
     ap.add_argument("--out", default=None)

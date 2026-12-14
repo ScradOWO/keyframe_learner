@@ -27,7 +27,20 @@ import noise_feats as NF  # noqa: E402
 
 
 def train_rows(clean, noisy, hard=True, part=False):
-    """(clean label, noisy label, split name) of every row the Rust run learns, in its order."""
+    """List the labels of every row the Rust run learns, in its order.
+
+    The order is train_gt, train_bg, then train_pos and train_hneg (unless hard=False), then train_part (if part=True),
+    with calibration images (id % 10 == 1) left out.
+
+    Args:
+        clean: folder with the original labels.
+        noisy: folder made by noise_feats.py (a relabelling kind; same row count as clean).
+        hard: bool, whether the run read the hard splits (False when it was given `nohard`).
+        part: bool, whether the run read train_part (True when it was given `part`).
+
+    Returns:
+        (clean_labels, noisy_labels, split_names): two int arrays and a string array, one entry per learned row.
+    """
     names = ["train_gt", "train_bg"] + (["train_pos", "train_hneg"] if hard else []) + (["train_part"] if part else [])
     out_c, out_n, out_s = [], [], []
     for name in names:
@@ -50,16 +63,39 @@ def train_rows(clean, noisy, hard=True, part=False):
 
 
 def read_flags(path):
-    """Columns of screen_flags.tsv: row, claimed, other, saved_bits, flagged."""
+    """Read screen_flags.tsv, the screen's log of every row it compared.
+
+    Args:
+        path: path of the file. Columns: row, claimed, other, saved_bits, flagged, plus own_bits and own_z in newer logs.
+
+    Returns:
+        dict with arrays "row", "claimed", "other", "saved_bits", "flagged" and "own_z" (None for an older log without it).
+    """
+    with open(path) as f:
+        head = f.readline().split()
     data = np.loadtxt(path, delimiter="\t", skiprows=1, ndmin=2)
     if not data.size:
-        return {k: np.zeros(0) for k in ("row", "claimed", "other", "saved_bits", "flagged")}
-    return {"row": data[:, 0].astype(int), "claimed": data[:, 1].astype(int), "other": data[:, 2].astype(int),
-            "saved_bits": data[:, 3], "flagged": data[:, 4].astype(bool)}
+        data = np.zeros((0, len(head)))
+    col = {h: data[:, i] for i, h in enumerate(head)}
+    out = {"row": col["row"].astype(int), "claimed": col["claimed"].astype(int), "other": col["other"].astype(int),
+           "saved_bits": col["saved_bits"], "flagged": col["flagged"].astype(bool)}
+    out["own_z"] = col.get("own_z")
+    return out
 
 
 def score(flag, noisy_row, other, clean_label, n_noisy_total):
-    """Counts and rates for one choice of flagged rows. All arrays cover the checked rows only."""
+    """Count hits for one choice of flagged rows.
+
+    Args:
+        flag: bool array over the checked rows, True where the row is flagged.
+        noisy_row: bool array over the checked rows, True where the label is truly wrong.
+        other: int array, the label the screen suggests for each checked row.
+        clean_label: int array, the true label of each checked row.
+        n_noisy_total: int, truly mislabelled rows overall (checked or not).
+
+    Returns:
+        dict: flagged, true_positives, precision, recall_checked, recall_all and suggestion_right (None where undefined).
+    """
     tp = int((flag & noisy_row).sum())
     n_flag, n_noisy_checked = int(flag.sum()), int(noisy_row.sum())
     return {"flagged": n_flag, "true_positives": tp,
@@ -70,7 +106,17 @@ def score(flag, noisy_row, other, clean_label, n_noisy_total):
 
 
 def report(clean, noisy, hard=True, part=False):
-    """Everything the markdown needs: row counts, the recorded verdicts' scores, and a sweep over margins."""
+    """Score the screen against the injector's truth: recorded verdicts, a margin sweep and a margin x own-label-outlier grid.
+
+    Args:
+        clean: folder with the original labels.
+        noisy: folder with the noisy labels and the screen_flags.tsv written by an audit run.
+        hard: bool, whether the run read the hard splits.
+        part: bool, whether the run read train_part.
+
+    Returns:
+        dict: train_rows, mislabelled, checked, mislabelled_checked, recorded (score), sweep (list), grid (list), by_split.
+    """
     y_clean, y_noisy, split = train_rows(clean, noisy, hard, part)
     fl = read_flags(os.path.join(noisy, "screen_flags.tsv"))
     if len(fl["row"]) and fl["row"].max() >= len(y_clean):
@@ -82,21 +128,43 @@ def report(clean, noisy, hard=True, part=False):
     noisy_row, other, clean_label = truth[rows], fl["other"], y_clean[rows]
     out = {"train_rows": len(y_clean), "mislabelled": int(truth.sum()), "checked": len(rows),
            "mislabelled_checked": int(noisy_row.sum()),
-           "recorded": score(fl["flagged"], noisy_row, other, clean_label, int(truth.sum())), "sweep": []}
+           "recorded": score(fl["flagged"], noisy_row, other, clean_label, int(truth.sum())), "sweep": [], "grid": []}
     for name in sorted(set(split.tolist())):
         out.setdefault("by_split", {})[name] = {"rows": int((split == name).sum()), "mislabelled": int(truth[split == name].sum())}
     if len(rows):
         qs = np.unique(np.concatenate([[0.0], np.quantile(fl["saved_bits"], [0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99])]))
         for m in qs:
             out["sweep"].append({"margin": float(m), **score(fl["saved_bits"] > m, noisy_row, other, clean_label, int(truth.sum()))})
+        if fl["own_z"] is not None:
+            # flag only rows that are also outliers for their own label (own_z above z; NaN while the label had too few rows)
+            z_all = np.nan_to_num(fl["own_z"], nan=-np.inf)
+            for z in (0.0, 1.0, 2.0, 3.0):
+                for m in (0.0, float(np.quantile(fl["saved_bits"], 0.9))):
+                    out["grid"].append({"own_z": z, "margin": m, **score((fl["saved_bits"] > m) & (z_all > z), noisy_row, other, clean_label, int(truth.sum()))})
     return out
 
 
 def pct(v):
+    """Format a rate as a percentage.
+
+    Args:
+        v: float in [0, 1] or None.
+
+    Returns:
+        "12.3%" style string, or "" when v is None.
+    """
     return "" if v is None else f"{100 * v:.1f}%"
 
 
 def markdown(r):
+    """Turn a report into markdown text.
+
+    Args:
+        r: dict returned by `report`.
+
+    Returns:
+        str, a summary list plus the margin-sweep table and, when present, the margin x own_z table.
+    """
     rec = r["recorded"]
     lines = ["# Label screen vs the injector's truth", "",
              f"- training rows learned: {r['train_rows']}; truly mislabelled: {r['mislabelled']}",
@@ -107,10 +175,23 @@ def markdown(r):
              "| margin (bits) | flagged | precision | recall (checked) | recall (all) | suggestion right |", "|---|---|---|---|---|---|"]
     for s in r["sweep"]:
         lines.append(f"| {s['margin']:.1f} | {s['flagged']} | {pct(s['precision'])} | {pct(s['recall_checked'])} | {pct(s['recall_all'])} | {pct(s['suggestion_right'])} |")
+    if r["grid"]:
+        lines += ["", "## Margin and own-label outlier rule together (valid for an `audit` run)", "",
+                  "| own_z above | margin (bits) | flagged | precision | recall (checked) | recall (all) | suggestion right |", "|---|---|---|---|---|---|---|"]
+        for s in r["grid"]:
+            lines.append(f"| {s['own_z']:.0f} | {s['margin']:.1f} | {s['flagged']} | {pct(s['precision'])} | {pct(s['recall_checked'])} | {pct(s['recall_all'])} | {pct(s['suggestion_right'])} |")
     return "\n".join(lines) + "\n"
 
 
 def main():
+    """Command-line entry point: score one audit run and print (and optionally save) the markdown.
+
+    Args:
+        None (reads sys.argv: CLEAN NOISY [--nohard] [--part] [--out FILE]).
+
+    Returns:
+        None.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("clean")
     ap.add_argument("noisy")

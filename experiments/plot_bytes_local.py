@@ -25,8 +25,15 @@ SHORT = {"keyframe memory": "memory", "NCM": "NCM", "SLDA": "SLDA", "1-NN": "1-N
 
 
 def points(table_text):
-    """[(name, is_memory, bytes, None, task-1 accuracy after T4, all-seen accuracy after T4, source)] from a printed table,
-    in the tuple layout experiments/plot_bytes.py draws."""
+    """Turn a printed results table into the points the plot draws.
+
+    Args:
+        table_text: the contents of one cil_baselines.py results .txt file.
+
+    Returns:
+        list of (name, is_memory, bytes, None, task-1 accuracy after T4, all-seen accuracy after T4, source), smallest storage first,
+        in the layout experiments/plot_bytes.py expects.
+    """
     out = []
     for name, c in parse_table(table_text).items():
         out.append((SHORT.get(name, name), name == "keyframe memory", c["mb"] * 1e6, None, c["t1_after_T4"], c["all_after_T4"], name))
@@ -34,6 +41,16 @@ def points(table_text):
 
 
 def draw(pts, out, title):
+    """Draw accuracy against storage for each method in two panels and save PNG and PDF files.
+
+    Args:
+        pts: list returned by `points`.
+        out: output path without extension.
+        title: str, figure title.
+
+    Returns:
+        None. Writes OUT.png and OUT.pdf.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -49,6 +66,14 @@ def draw(pts, out, title):
 
 
 def main():
+    """Command-line entry point: read one results table, draw the plot and write a CSV of the points.
+
+    Args:
+        None (reads sys.argv: TABLE --out PATH_WITHOUT_EXTENSION).
+
+    Returns:
+        None. Exits with a message if the table holds no methods.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("table")
     ap.add_argument("--out", required=True)

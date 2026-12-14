@@ -18,7 +18,16 @@ CLASSES = [0, 1, 2, 3]
 
 
 def rows(n_per=50, d=16, seed=0):
-    """Four well-separated clusters, one per class; class c sits along axis c."""
+    """Build synthetic rows: four well-separated clusters, one per class, class c along axis c.
+
+    Args:
+        n_per: int, rows per class.
+        d: int, feature dimension.
+        seed: int, seed of the noise around each centre.
+
+    Returns:
+        (X, y): float32 array (4 * n_per x d) and int label array.
+    """
     rng = np.random.default_rng(seed)
     X, y = [], []
     for c in CLASSES:
@@ -110,6 +119,16 @@ class LabelNoise(unittest.TestCase):
 
 
 def write_run(root, name, rows_):
+    """Write a fake run folder holding a metrics.csv.
+
+    Args:
+        root: folder to create the run in.
+        name: run folder name.
+        rows_: list of dicts (one per metrics row; the first fixes the column order).
+
+    Returns:
+        None.
+    """
     d = os.path.join(root, name)
     os.makedirs(d)
     cols = list(rows_[0])
@@ -120,6 +139,18 @@ def write_run(root, name, rows_):
 
 
 def metric_row(method, task, cal, known, **kw):
+    """Build one metrics row like the ones run_baselines.py writes.
+
+    Args:
+        method: method name.
+        task: task number.
+        cal: calibration known mAP50.
+        known: known mAP50.
+        **kw: any column to override or add.
+
+    Returns:
+        dict of metrics columns.
+    """
     return {"method": method, "task": task, "cal_known_map50": cal, "known_map50": known, "prev_map50": known - 1,
             "u_recall": 10.0, "gt_acc_seen": 70.0, "bytes": 30800, "n_keyframes": 5, **kw}
 

@@ -30,13 +30,30 @@ import noise_feats as NF  # noqa: E402
 
 
 def l2_normalise(X):
+    """Scale feature rows to unit length.
+
+    Args:
+        X: array-like (n x d), feature rows.
+
+    Returns:
+        float32 array (n x d), each row divided by its L2 norm (floored at 1e-9).
+    """
     X = np.asarray(X, np.float32)
     return X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-9)
 
 
 def _kmeans_once(X, k, rng, iters):
-    """One run: k-means++ start, then Lloyd's iterations. Returns (cluster number per row, sum of squared distances).
-    An empty cluster is re-seeded on the row farthest from its centre."""
+    """One k-means run: k-means++ start, then Lloyd's iterations. An empty cluster is re-seeded on the row farthest from its centre.
+
+    Args:
+        X: float array (n x d), rows to cluster.
+        k: int, number of clusters (at most n).
+        rng: numpy Generator, used for the start.
+        iters: int, maximum Lloyd iterations.
+
+    Returns:
+        (assign, cost): assign is an int array (n) of cluster numbers; cost is the sum of squared distances to the centres.
+    """
     n = len(X)
     C = X[[rng.integers(n)]]
     for _ in range(1, k):
@@ -57,7 +74,18 @@ def _kmeans_once(X, k, rng, iters):
 
 
 def kmeans(X, k, seed=0, iters=30, restarts=8):
-    """Cluster number of each row of X: the best (lowest within-cluster squared distance) of `restarts` k-means runs."""
+    """Cluster rows with k-means, keeping the best of several restarts.
+
+    Args:
+        X: float array (n x d), rows to cluster.
+        k: int, number of clusters (capped at n).
+        seed: int, seed of the random starts.
+        iters: int, maximum Lloyd iterations per restart.
+        restarts: int, number of runs; the one with the lowest within-cluster squared distance wins.
+
+    Returns:
+        int array (n), the cluster number of each row.
+    """
     rng = np.random.default_rng(seed)
     k = min(k, len(X))
     runs = [_kmeans_once(X, k, rng, iters) for _ in range(restarts)]
@@ -65,7 +93,16 @@ def kmeans(X, k, seed=0, iters=30, restarts=8):
 
 
 def purity_and_nmi(clusters, truth):
-    """Cluster purity (share of rows in their cluster's majority class) and normalised mutual information."""
+    """Score a clustering against the true classes.
+
+    Args:
+        clusters: int array-like (n), cluster number of each row.
+        truth: array-like (n), true class of each row.
+
+    Returns:
+        (purity, nmi): purity is the share of rows in their cluster's majority class; nmi is normalised mutual information
+        (arithmetic mean normalisation), both floats in [0, 1].
+    """
     clusters, truth = np.asarray(clusters), np.asarray(truth)
     n = len(truth)
     cl, ti = np.unique(clusters, return_inverse=True)[1], np.unique(truth, return_inverse=True)[1]
@@ -81,14 +118,40 @@ def purity_and_nmi(clusters, truth):
 
 
 def name_cluster(true_labels, budget, rng):
-    """The teacher's name for a cluster: majority true class of `budget` random members (all members when budget is 0)."""
+    """Play the teacher: name a cluster by the majority true class of a few members.
+
+    Args:
+        true_labels: int array, true class of every member of the cluster.
+        budget: int, how many random members the teacher looks at; 0 (or at least the cluster size) means all of them.
+        rng: numpy Generator, picks the members.
+
+    Returns:
+        int, the class that most of the inspected members belong to.
+    """
     seen = true_labels if budget <= 0 or budget >= len(true_labels) else rng.choice(true_labels, budget, replace=False)
     values, counts = np.unique(seen, return_counts=True)
     return int(values[counts.argmax()])
 
 
 def promote(src, dst, tasks=(2, 3, 4), k=20, budget=5, label_clusters=None, seed=0):
-    """Build DST from SRC. Returns the summary that is also written to DST/promotion.json."""
+    """Simulate turning unknown objects into labelled ones: cluster later-task crops, name each cluster, and learn from the names.
+
+    Each task's training objects are clustered with k-means; the teacher names a cluster from `budget` members; every member
+    gets that name. Clusters beyond `label_clusters` stay unlabelled and their rows are dropped. Writes DST/promotion.json.
+
+    Args:
+        src: source feature folder.
+        dst: destination folder (must be empty or new).
+        tasks: iterable of task numbers (1-4) learned from cluster names; task 1 stays ground truth.
+        k: int, clusters per task (a task has 20 classes).
+        budget: int, members the teacher inspects per cluster; 0 = all.
+        label_clusters: int or None, name only this many of the biggest clusters per task; None = name all.
+        seed: int, seed of the clustering and the teacher (task t uses seed * 1000 + t).
+
+    Returns:
+        The summary dict also written to promotion.json: k, budget, label_clusters, seed, tasks, per_task (purity, nmi, rows
+        named, rows right, classes recovered ...), rows_named, rows_right, label_accuracy, gt_dropped, gt_relabelled and positive counts.
+    """
     NF.prepare_dst(src, dst)
     Xg, lg = NF.read_split(src, "train_gt")
     gid, gbox, glab = NF.fields(lg)
@@ -135,6 +198,14 @@ def promote(src, dst, tasks=(2, 3, 4), k=20, budget=5, label_clusters=None, seed
 
 
 def main():
+    """Command-line entry point: parse arguments, run `promote` and print a one-line summary.
+
+    Args:
+        None (reads sys.argv: SRC DST [--k K] [--budget B] [--tasks 2,3,4] [--label-clusters N] [--seed S]).
+
+    Returns:
+        None.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src")
     ap.add_argument("dst")

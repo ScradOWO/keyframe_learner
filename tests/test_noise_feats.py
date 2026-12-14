@@ -19,7 +19,15 @@ IMAGES = 12  # image ids 1..12; id % 10 == 1 (ids 1 and 11) is the calibration s
 
 
 def build_src(root, noise=0.1):
-    """Four tasks x 20 classes, PER_CLASS objects per class, one object per image slot; one positive per object."""
+    """Write a small synthetic feature folder: 4 tasks x 20 classes, PER_CLASS objects per class and one positive per object.
+
+    Args:
+        root: folder to create `src` in.
+        noise: float, spread of the features around each class's centre.
+
+    Returns:
+        str, path of the folder written (with stale memory and calibration files to check they are not copied).
+    """
     rng = np.random.default_rng(0)
     gt, pos, rows_gt, rows_pos = [], [], [], []
     k = 0
@@ -48,6 +56,15 @@ def build_src(root, noise=0.1):
 
 
 def labels(path, name):
+    """Read the labels of one split.
+
+    Args:
+        path: feature folder.
+        name: split name.
+
+    Returns:
+        int array of the split's labels.
+    """
     return NF.fields(NF.read_split(path, name)[1])[2]
 
 
@@ -122,24 +139,46 @@ class NoisyCopy(unittest.TestCase):
 
 
 def table_line(name, mb, t1, allseen, o81, bg):
-    """One row exactly as scripts/cil_baselines.py prints it."""
+    """Format one results row exactly as scripts/cil_baselines.py prints it.
+
+    Args:
+        name: method name.
+        mb: stored size in MB.
+        t1: four task-1 accuracies after tasks 1..4.
+        allseen: four all-seen accuracies after tasks 1..4.
+        o81: accuracy on objects with background competing.
+        bg: accuracy on background.
+
+    Returns:
+        str, one table line.
+    """
     return (f"{name:<40}{mb:7.2f} | " + " ".join(f"{v:5.1f}" for v in t1) + " | " + " ".join(f"{v:5.1f}" for v in allseen)
             + f" | {o81:5.1f} {bg:5.1f} {(o81 + bg) / 2:5.1f}")
 
 
 def table(scale):
+    """Build a small fake results table in the cil_baselines.py format.
+
+    Args:
+        scale: float, multiplies the task-1 accuracy after task 4 (to make runs differ).
+
+    Returns:
+        str, the table.
+    """
     return "\n".join([
         "train 100 crops | test 50 boxes (40 objects) | tasks: 20 classes each, background in task 1",
         f"{'method':<40}{'MB f16':>7} | task-1 after T1..T4     | all seen after T1..T4   | objects  bg  mean",
         table_line("keyframe memory", 5.16, [80, 78, 76, 74 * scale], [80, 70, 65, 60], 55, 90),
         table_line("SLDA (shared covariance, eps=0.01)", 1.1, [70, 66, 64, 63 * scale], [70, 60, 55, 50], 45, 80),
-        table_line("linear + replay, same MB (1234 examples)", 5.0, [70, 55, 48, 43 * scale], [70, 52, 45, 40], 35, 70)])
+        table_line("linear + replay, same MB (1234 examples)", 5.0, [70, 55, 48, 43 * scale], [70, 52, 45, 40], 35, 70),
+        table_line("linear, joint (keeps all data, wd=0.0001)", 153.41, [80, 79, 78, 77 * scale], [80, 75, 70, 66], 40, 95)])  # name longer than the column
 
 
 class LocalSummary(unittest.TestCase):
     def test_parse_table(self):
         t = SL.parse_table(table(1.0))
-        self.assertEqual(set(t), {"keyframe memory", "SLDA", "linear + replay, same MB"})
+        self.assertEqual(set(t), {"keyframe memory", "SLDA", "linear + replay, same MB", "linear, joint"})
+        self.assertEqual(t["linear, joint"]["mb"], 153.41)
         self.assertEqual(t["keyframe memory"]["t1_after_T4"], 74.0)
         self.assertEqual(t["keyframe memory"]["background"], 90.0)
         self.assertEqual(t["keyframe memory"]["mb"], 5.16)

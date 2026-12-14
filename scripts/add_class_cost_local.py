@@ -32,7 +32,16 @@ BG, TASK_SIZE, BYTES = 80, 20, 2  # background label; classes per task; bytes pe
 
 
 def floats_by_label(path):
-    """(feature dimension, {label: (keyframes, stored floats)}) of one memory export."""
+    """Count the numbers a memory export stores for each label.
+
+    A keyframe stores dim * (1 + r) + r + 3 numbers (anchor, r directions, r variances and three scalars).
+
+    Args:
+        path: a memory_inc*.bin file.
+
+    Returns:
+        (dim, {label: (keyframes, stored floats)}).
+    """
     with open(path, "rb") as f:
         dim, patches = MF.read_patches(f.read())
     out = {}
@@ -44,7 +53,16 @@ def floats_by_label(path):
 
 
 def class_counts(feats, hard=True, part=False):
-    """{label: training rows}, the rows cil_baselines.py learns from (calibration images left out)."""
+    """Count the training rows of each class that cil_baselines.py learns from (calibration images left out).
+
+    Args:
+        feats: feature folder.
+        hard: bool, include train_pos and train_hneg (False for `nohard`).
+        part: bool, include train_part.
+
+    Returns:
+        dict {label: row count}.
+    """
     names = ["train_gt", "train_pos", "train_bg", "train_hneg"] if hard else ["train_gt", "train_bg"]
     names += ["train_part"] if part else []
     counts = {}
@@ -61,7 +79,18 @@ def class_counts(feats, hard=True, part=False):
 
 
 def cost_table(feats, hard=True, part=False):
-    """Rows (one per class learned in each task) and a per-task summary, from memory_inc1..4.bin in `feats`."""
+    """Work out what each class costs in storage, in the memory and in the baselines, from the exports after each task.
+
+    Args:
+        feats: feature folder holding memory_inc1..4.bin and the training splits.
+        hard: bool, whether the run read the hard splits.
+        part: bool, whether the run read train_part.
+
+    Returns:
+        (rows, summary). rows: one dict per class (task, class, keyframes, memory_bytes, ncm_bytes, slda_bytes, linear_bytes,
+        knn_bytes, train_rows). summary: one dict per task (classes_added, memory_total_bytes, memory_increase_bytes,
+        old_classes_unchanged).
+    """
     counts, rows, summary, prev = class_counts(feats, hard, part), [], [], None
     for t in range(1, 5):
         path = os.path.join(feats, f"memory_inc{t}.bin")
@@ -84,11 +113,28 @@ def cost_table(feats, hard=True, part=False):
 
 
 def mean(rows, key):
+    """Average one field over a list of dicts.
+
+    Args:
+        rows: list of dicts.
+        key: the field to average.
+
+    Returns:
+        float mean, or 0.0 for an empty list.
+    """
     v = [r[key] for r in rows]
     return sum(v) / len(v) if v else 0.0
 
 
 def main():
+    """Command-line entry point: print the per-task cost table and optionally write one CSV row per class.
+
+    Args:
+        None (reads sys.argv: FEATS [--out CSV] [--nohard] [--part]).
+
+    Returns:
+        None. Exits with a message if there are no memory_inc*.bin files.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("feats")
     ap.add_argument("--out", default=None, help="CSV with one row per class")

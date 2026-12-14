@@ -22,7 +22,15 @@ DIM, RANK = 8, 2
 
 
 def write_memory(path, labels_with_patches):
-    """A KFM1 export: for each (label, number of patches), that many patches of rank RANK."""
+    """Write a minimal KFM1 memory export.
+
+    Args:
+        path: file to write.
+        labels_with_patches: list of (label, number of patches) pairs; each patch has rank RANK.
+
+    Returns:
+        None.
+    """
     rng = np.random.default_rng(0)
     patches = [lab for lab, n in labels_with_patches for _ in range(n)]
     out = bytearray(struct.pack("<4sII", b"KFM1", len(patches), DIM))
@@ -35,7 +43,14 @@ def write_memory(path, labels_with_patches):
 
 
 def patch_plan(t):
-    """Classes 0..20t-1 with 1 + (c % 3) patches each, plus background (3 patches) in every export."""
+    """Plan the patches of the export made after task t.
+
+    Args:
+        t: task number (1-4).
+
+    Returns:
+        list of (label, patch count): classes 0..20t-1 with 1 + c % 3 patches each, plus background with 3.
+    """
     return [(c, 1 + c % 3) for c in range(20 * t)] + [(80, 3)]
 
 

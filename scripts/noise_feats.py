@@ -33,7 +33,15 @@ SKIP = ("memory", "ow_calibration", "label_noise")  # name prefixes that are not
 
 
 def read_split(path, name):
-    """(rows N x 768 float32, tsv lines) of one feature split; the lines are kept as text so their format is untouched."""
+    """Read one feature split from disk.
+
+    Args:
+        path: folder holding NAME.f32 and NAME.tsv.
+        name: split name, e.g. "train_gt".
+
+    Returns:
+        (X, lines): X is a float32 array (N x 768); lines is the list of tsv lines, kept as text so their format is untouched.
+    """
     X = np.fromfile(os.path.join(path, name + ".f32"), "<f4")
     with open(os.path.join(path, name + ".tsv")) as f:
         lines = f.read().splitlines()
@@ -43,13 +51,31 @@ def read_split(path, name):
 
 
 def write_split(path, name, X, lines):
+    """Write one feature split (NAME.f32 and NAME.tsv) to disk.
+
+    Args:
+        path: destination folder (must exist).
+        name: split name.
+        X: array (N x 768), feature rows, stored as little-endian float32.
+        lines: list of N tsv lines, one per row.
+
+    Returns:
+        None.
+    """
     np.ascontiguousarray(X, "<f4").tofile(os.path.join(path, name + ".f32"))
     with open(os.path.join(path, name + ".tsv"), "w") as f:
         f.write("".join(l + "\n" for l in lines))
 
 
 def fields(lines):
-    """image id (str), box (x y w h) and label of each tsv line."""
+    """Split tsv lines into their columns.
+
+    Args:
+        lines: list of tsv lines "image_id x y w h label".
+
+    Returns:
+        (ids, boxes, labels): ids is a string array (N), boxes a float array (N x 4, x y w h), labels an int array (N).
+    """
     ids, boxes, labels = [], [], []
     for l in lines:
         f = l.split("\t")
@@ -60,13 +86,30 @@ def fields(lines):
 
 
 def with_label(line, label):
+    """Replace the label column of one tsv line.
+
+    Args:
+        line: tsv line "image_id x y w h label".
+        label: the new label.
+
+    Returns:
+        The line as a string with its sixth column set to the new label.
+    """
     f = line.split("\t")
     f[5] = str(int(label))
     return "\t".join(f)
 
 
 def iou(a, b):
-    """IoU of one box a (x y w h) against rows b."""
+    """Intersection over union of one box against many.
+
+    Args:
+        a: sequence of 4 numbers (x y w h), one box.
+        b: array (n x 4), boxes in the same format.
+
+    Returns:
+        float array (n) of IoU values in [0, 1].
+    """
     ix = np.clip(np.minimum(a[0] + a[2], b[:, 0] + b[:, 2]) - np.maximum(a[0], b[:, 0]), 0, None)
     iy = np.clip(np.minimum(a[1] + a[3], b[:, 1] + b[:, 3]) - np.maximum(a[1], b[:, 1]), 0, None)
     inter = ix * iy
@@ -74,11 +117,23 @@ def iou(a, b):
 
 
 def follow_to_positives(src, dst, gid, gbox, glab, new_lab, dropped):
-    """Write DST/train_pos from SRC/train_pos: each positive proposal follows the object it was cut from, the object of
-    its own class in its image that it overlaps most (IoU >= POS_IOU). It takes that object's new label, or is dropped
-    with it. Calibration images and positives with no such object are copied as they are.
-    gid, gbox, glab: image id, box and label of every SRC/train_gt row; new_lab, dropped: what became of each.
-    Returns (positives relabelled, positives dropped, positives with no matching object)."""
+    """Write DST/train_pos from SRC/train_pos so each positive proposal follows the object it was cut from.
+
+    The object is the one of its own class in its image that the proposal overlaps most (IoU >= POS_IOU). The proposal takes
+    that object's new label, or is dropped with it. Calibration images and positives with no such object are copied unchanged.
+
+    Args:
+        src: source feature folder.
+        dst: destination feature folder (must exist).
+        gid: string array, image id of every SRC/train_gt row.
+        gbox: array (n x 4), box of every train_gt row.
+        glab: int array, original label of every train_gt row.
+        new_lab: int array, label each train_gt row has after the noise.
+        dropped: bool array, True for train_gt rows that were dropped.
+
+    Returns:
+        (positives relabelled, positives dropped, positives with no matching object), three ints.
+    """
     Xp, lp = read_split(src, "train_pos")
     pid, pbox, plab = fields(lp)
     by_image = {}
@@ -104,7 +159,15 @@ def follow_to_positives(src, dst, gid, gbox, glab, new_lab, dropped):
 
 
 def prepare_dst(src, dst):
-    """Create DST, refusing SRC itself and any folder that already holds files."""
+    """Create the destination folder, refusing the source itself and any folder that already holds files.
+
+    Args:
+        src: source feature folder.
+        dst: destination feature folder.
+
+    Returns:
+        None. Raises ValueError if dst is src or is not empty.
+    """
     if os.path.abspath(src) == os.path.abspath(dst):
         raise ValueError("the destination must be a different folder")
     os.makedirs(dst, exist_ok=True)
@@ -113,8 +176,24 @@ def prepare_dst(src, dst):
 
 
 def write_copy(src, dst, Xg, lg, gid, gbox, glab, new_lab, dropped):
-    """Write DST's train_gt (rows not dropped, labels as new_lab), then its train_pos (following the objects), and link every
-    other SRC file except the stale memories. Returns what `follow_to_positives` returns."""
+    """Write the destination's train_gt and train_pos from new labels, and symlink every other source file.
+
+    memory*, ow_calibration* and label_noise* files are not carried over: they belong to the labels they were fitted on.
+
+    Args:
+        src: source feature folder.
+        dst: destination feature folder (prepared).
+        Xg: array (n x 768), train_gt features.
+        lg: list of n train_gt tsv lines.
+        gid: string array, image id per train_gt row.
+        gbox: array (n x 4), box per train_gt row.
+        glab: int array, original label per train_gt row.
+        new_lab: int array, label per row after the noise or promotion.
+        dropped: bool array, True for rows that are left out.
+
+    Returns:
+        What `follow_to_positives` returns: (positives relabelled, dropped, unmatched).
+    """
     keep = ~dropped
     write_split(dst, "train_gt", Xg[keep], [with_label(l, new_lab[i]) if new_lab[i] != glab[i] else l
                                             for i, l in enumerate(lg) if keep[i]])
@@ -127,7 +206,22 @@ def write_copy(src, dst, Xg, lg, gid, gbox, glab, new_lab, dropped):
 
 
 def noisy_copy(src, dst, p, kind, seed):
-    """Build DST from SRC. Returns the summary that is also written to DST/label_noise.json."""
+    """Build a copy of a feature folder whose training labels carry noise, one task of 20 classes at a time.
+
+    Calibration images, test files, background and hard negatives are never changed. Writes DST/label_noise.json (counts,
+    confusions) and DST/label_noise.npz (the corrupted train_gt row numbers).
+
+    Args:
+        src: source feature folder.
+        dst: destination folder (must be empty or new).
+        p: float in [0, 1), share of each task's labelled objects to corrupt.
+        kind: "uniform", "nearest" or "missing" (see baselines/noise.py).
+        seed: int, seed of the draw (task t uses seed * 1000 + t).
+
+    Returns:
+        The summary dict also written to label_noise.json: source, kind, p, seed, per_task, gt_rows, gt_corrupted, gt_dropped,
+        pos_relabelled, pos_dropped, pos_unmatched, confusion.
+    """
     prepare_dst(src, dst)
     Xg, lg = read_split(src, "train_gt")
     gid, gbox, glab = fields(lg)
@@ -163,6 +257,14 @@ def noisy_copy(src, dst, p, kind, seed):
 
 
 def main():
+    """Command-line entry point: parse arguments, build the noisy copy and print a one-line summary.
+
+    Args:
+        None (reads sys.argv: SRC DST --noise P [--kind K] [--seed S]).
+
+    Returns:
+        None.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src")
     ap.add_argument("dst")

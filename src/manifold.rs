@@ -356,6 +356,37 @@ struct Inp {
     xx: f32,
 }
 
+/// What the learn-time label screen does with a row it questions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScreenAction {
+    Audit,   // learn the row as labelled; only log the comparison
+    Drop,    // do not learn the row
+    Relabel, // learn the row under the label the memory prefers
+}
+
+/// Learn-time label screen (`manifold coco inc screen=audit|drop|relabel [margin=B] [warm=N] [ownz=Z]`): before a row joins its
+/// label, ask whether the memory as it stands explains the row more cheaply under some other label.
+#[derive(Clone, Copy, Debug)]
+pub struct Screen {
+    pub margin: f32,   // bits the best other label must save over the claimed label before the row is questioned
+    pub warm: usize,   // the claimed label must already hold this many rows; fewer and its keyframes say too little
+    pub ignore: usize, // a label never screened and never suggested (background)
+    pub own_z: Option<f32>, // also require the row to be an outlier for its claimed label: its bits above that label's running mean by this many sd
+    pub action: ScreenAction,
+}
+
+/// One row the screen could compare (the claimed label was warm and another label had keyframes).
+#[derive(Clone, Debug)]
+pub struct Screened {
+    pub row: usize,        // index into the caller's list of training rows
+    pub claimed: usize,
+    pub other: usize,      // the cheapest other label
+    pub saved_bits: f32,   // bits under the claimed label minus bits under `other` (negative: the claim is the cheaper)
+    pub own_bits: f32,     // bits under the claimed label
+    pub own_z: f32,        // own_bits as sd above the mean bits of the rows the claimed label has learned so far (NaN while that label has too few)
+    pub flagged: bool,     // saved_bits > margin, and own_z above the screen's threshold when it has one
+}
+
 pub struct Mem {
     cfg: Cfg,
     kfs: Vec<Kf>,
@@ -369,11 +400,14 @@ pub struct Mem {
     seed: u64,
     pub retain: Option<f32>,   // selective episodic retention at sleep (see sleep_label); None = keep every P-frame
     pub rec: Rec,              // reconstruction of every compressed episode
+    pub screen: Option<Screen>, // learn-time label screen used by `learn_screened`; None = learn every row as labelled
+    pub screened: Vec<Screened>, // every row the screen compared, in learning order
+    own_stats: Vec<(f64, f64, f64)>, // per label: count, mean and sum of squared deviations of the bits its learned rows cost on arrival
 }
 
 impl Mem {
     pub fn new(cfg: Cfg, seed: u64) -> Self {
-        Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ RNG_SALT), sparse: false, fly: Model::new(Config::default(), PIXELS, seed), seed, retain: None, rec: Rec::default() }
+        Mem { cfg, kfs: vec![], per_label: vec![0; 64], s2_young: (0.05, 1), iframes: 0, pframes: 0, rng: Rng::new(seed ^ RNG_SALT), sparse: false, fly: Model::new(Config::default(), PIXELS, seed), seed, retain: None, rec: Rec::default(), screen: None, screened: vec![], own_stats: vec![] }
     }
     /// Discard every compressed P-frame's coefficients. Scores, the KFM1 export and later learning do not change:
     /// frozen keyframes keep their member count in `cnt` and are never refit.
@@ -502,6 +536,91 @@ impl Mem {
         self.kfs.push(Kf::new(x, label, self.s2_young.0.max(1e-3)));
         self.iframes += 1;
     }
+    /// Compare the claimed label of a row with the best other label under the memory as it stands.
+    ///
+    /// # Arguments
+    /// * `x` - the row's feature vector.
+    /// * `label` - the label the row claims.
+    /// * `s` - the screen settings (`warm` and `ignore` decide whether the row is compared).
+    ///
+    /// # Returns
+    /// `Some((other label, bits under the claimed label minus bits under the other))`; `None` when the claimed label is
+    /// ignored or holds fewer than `warm` rows, or when the claimed label or every other label has no keyframe.
+    pub fn compare(&self, x: &[f32], label: usize, s: &Screen) -> Option<(usize, f32)> {
+        self.compare_full(x, label, s).map(|(other, saved, _)| (other, saved))
+    }
+
+    /// `compare`, also giving the bits under the claimed label.
+    ///
+    /// # Arguments
+    /// * `x`, `label`, `s` - as for `compare`.
+    ///
+    /// # Returns
+    /// `Some((other label, saved bits, bits under the claimed label))`, or `None` in the cases `compare` gives `None`.
+    pub fn compare_full(&self, x: &[f32], label: usize, s: &Screen) -> Option<(usize, f32, f32)> {
+        if label == s.ignore || self.per_label.get(label).copied().unwrap_or(0) < s.warm {
+            return None;
+        }
+        let h = self.on(x);
+        let mut own = f32::INFINITY;
+        let mut other = (usize::MAX, f32::INFINITY);
+        for j in 0..self.kfs.len() {
+            let l = self.kfs[j].label;
+            let c = self.cost_h(j, x, &h);
+            if l == label {
+                own = own.min(c);
+            } else if l != s.ignore && c < other.1 {
+                other = (l, c);
+            }
+        }
+        (own.is_finite() && other.0 != usize::MAX).then(|| (other.0, own - other.1, own))
+    }
+
+    /// `learn`, with the label screen applied when `self.screen` is set. With no screen this is exactly `learn`.
+    ///
+    /// Every row the screen can compare is logged in `self.screened`. A row is flagged when it saves more than `margin`
+    /// bits under another label and, if `own_z` is set, is an outlier for its claimed label. Audit learns it as labelled,
+    /// Drop skips it, Relabel learns it under the other label.
+    ///
+    /// # Arguments
+    /// * `x` - the row's feature vector.
+    /// * `label` - the label the row claims.
+    /// * `row` - the row's number in the caller's list, for the log.
+    ///
+    /// # Returns
+    /// `true` if the row was learned (under either label), `false` if it was dropped.
+    pub fn learn_screened(&mut self, x: &[f32], label: usize, row: usize) -> bool {
+        if let Some(s) = self.screen {
+            if let Some((other, saved, own)) = self.compare_full(x, label, &s) {
+                // how unusual the row is for its claimed label, against the rows that label has taken so far
+                let (n, mean, m2) = self.own_stats.get(label).copied().unwrap_or_default();
+                let own_z = if n >= 10.0 { ((own as f64 - mean) / (m2 / (n - 1.0)).sqrt().max(1e-9)) as f32 } else { f32::NAN };
+                let flagged = saved > s.margin && s.own_z.map_or(true, |t| own_z > t);
+                self.screened.push(Screened { row, claimed: label, other, saved_bits: saved, own_bits: own, own_z, flagged });
+                if flagged {
+                    match s.action {
+                        ScreenAction::Audit => {}
+                        ScreenAction::Drop => return false,
+                        ScreenAction::Relabel => {
+                            self.learn(x, other);
+                            return true;
+                        }
+                    }
+                }
+                if self.own_stats.len() <= label {
+                    self.own_stats.resize(label + 1, (0.0, 0.0, 0.0));
+                }
+                let st = &mut self.own_stats[label];
+                st.0 += 1.0;
+                let d = own as f64 - st.1;
+                st.1 += d / st.0;
+                st.2 += d * (own as f64 - st.1);
+            }
+        }
+        self.learn(x, label);
+        true
+    }
+
     /// Refit, merge same-label nearest-anchor pairs while total bits drop, then compress P-frames.
     /// Labels never merge with each other, so each label sleeps on its own thread.
     pub fn sleep(&mut self) -> (usize, usize) {
@@ -784,16 +903,37 @@ fn coco_learn(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64) -> Me
 }
 
 /// coco_learn, calling `after(task index, memory)` once each task has been learned and slept.
-fn coco_learn_each(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64, mut after: impl FnMut(usize, &Mem)) -> Mem {
+///
+/// # Arguments
+/// * `cfg` - memory settings; `train` - training rows; `tasks` - the labels of each task, in order; `seed` - shuffle seed.
+/// * `after` - called with the task index and the memory after each task.
+///
+/// # Returns
+/// The memory after the last task.
+fn coco_learn_each(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64, after: impl FnMut(usize, &Mem)) -> Mem {
+    coco_learn_screened(cfg, train, tasks, seed, None, after)
+}
+
+/// coco_learn_each with the learn-time label screen when `screen` is set. The shuffle is the same with or without it.
+/// `Mem::screened` numbers rows by their index in `train`.
+///
+/// # Arguments
+/// * `cfg`, `train`, `tasks`, `seed`, `after` - as for `coco_learn_each`.
+/// * `screen` - the label screen to apply, or `None` for plain learning.
+///
+/// # Returns
+/// The memory after the last task, with `screened` holding the log when a screen was set.
+fn coco_learn_screened(cfg: Cfg, train: &[Sample], tasks: &[Vec<usize>], seed: u64, screen: Option<Screen>, mut after: impl FnMut(usize, &Mem)) -> Mem {
     let mut m = Mem::new(cfg, seed);
+    m.screen = screen;
     let mut rng = Rng::new(seed ^ 0xC0C0);
     for (i, t) in tasks.iter().enumerate() {
-        let mut g: Vec<&Sample> = train.iter().filter(|s| t.contains(&s.label)).collect();
+        let mut g: Vec<(usize, &Sample)> = train.iter().enumerate().filter(|(_, s)| t.contains(&s.label)).collect();
         for i in (1..g.len()).rev() {
             g.swap(i, rng.below(i + 1));
         }
-        for s in g {
-            m.learn(&s.px, s.label);
+        for (row, s) in g {
+            m.learn_screened(&s.px, s.label, row);
         }
         m.sleep();
         after(i, &m);
@@ -848,11 +988,36 @@ fn coco_main(args: &[String]) {
         // class-incremental run for scripts/cil_baselines.py: one memory learns 4 tasks of 20 classes in order
         // (background in task 1) and is exported after each task
         let tasks: Vec<Vec<usize>> = (0..4).map(|i| (i * 20..(i + 1) * 20).chain((i == 0).then_some(BG)).collect()).collect();
-        coco_learn_each(cfg, &train, &tasks, 1, |i, m| {
+        // `screen=audit|drop|relabel` (with `margin=` bits, `warm=` rows and optionally `ownz=` sd): the learn-time label screen. Every row it
+        // could compare goes to screen_flags.tsv (row = index in the training rows read above), so scripts/screen_report.py
+        // can score any margin from one audit run.
+        let screen = args.iter().find_map(|a| a.strip_prefix("screen=")).map(|mode| Screen {
+            margin: kv("margin", 0.0),
+            warm: kv("warm", YOUNG as f32) as usize,
+            ignore: BG,
+            own_z: args.iter().any(|a| a.starts_with("ownz=")).then(|| kv("ownz", 0.0)),
+            action: match mode {
+                "audit" => ScreenAction::Audit,
+                "drop" => ScreenAction::Drop,
+                "relabel" => ScreenAction::Relabel,
+                _ => panic!("screen= takes audit, drop or relabel"),
+            },
+        });
+        let m = coco_learn_screened(cfg, &train, &tasks, 1, screen, |i, m| {
             let path = format!("{dir}memory_inc{}.bin", i + 1);
             m.export(&path).expect("export");
             println!("task {}: {} keyframes -> {path} | {:.0}s", i + 1, m.keyframes(), t.elapsed().as_secs_f32());
         });
+        if let Some(sc) = screen {
+            let path = format!("{dir}screen_flags.tsv");
+            let mut out = String::from("row\tclaimed\tother\tsaved_bits\town_bits\town_z\tflagged\n");
+            for f in &m.screened {
+                out += &format!("{}\t{}\t{}\t{:.3}\t{:.3}\t{:.3}\t{}\n", f.row, f.claimed, f.other, f.saved_bits, f.own_bits, f.own_z, f.flagged as u8);
+            }
+            std::fs::write(&path, out).expect("write screen flags");
+            let flagged = m.screened.iter().filter(|f| f.flagged).count();
+            println!("screen {:?} (margin {}, warm {}): {} of {} training rows compared, {} flagged -> {path}", sc.action, sc.margin, sc.warm, m.screened.len(), train.len(), flagged);
+        }
         return;
     }
     if tune {
@@ -1051,5 +1216,110 @@ mod tests {
             let h: Vec<u32> = (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect();
             assert!((k.bits(&x) - k.bits_idx(&h)).abs() < 1e-2 * k.bits(&x).abs().max(1.0));
         }
+    }
+
+    /// Two well-separated classes (axes 0 and 1) in 16 dimensions, with a little noise.
+    ///
+    /// # Arguments
+    /// * `rng` - random source for the noise; `axis` - the class (0 or 1), whose axis gets the large value.
+    ///
+    /// # Returns
+    /// A 16-d feature vector.
+    fn blob(rng: &mut Rng, axis: usize) -> Vec<f32> {
+        (0..16).map(|i| 0.2 * ((rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5) + if i == axis { 3.0 } else { 0.0 }).collect()
+    }
+
+    /// A memory that has learned 60 rows (30 per class) of the two blobs.
+    ///
+    /// # Arguments
+    /// * `screen` - the screen to set on the memory, or `None`.
+    ///
+    /// # Returns
+    /// The memory and the random source, ready to draw more rows.
+    fn two_class_memory(screen: Option<Screen>) -> (Mem, Rng) {
+        let cfg = Cfg { r: 2, z: 3.0, q: 4.0, one: false, fast: true, par: false, short: 0, shrink: 300.0 };
+        let mut m = Mem::new(cfg, 1);
+        m.screen = screen;
+        let mut rng = Rng::new(5);
+        for i in 0..60 {
+            let (x, l) = (blob(&mut rng, i % 2), i % 2);
+            m.learn(&x, l);
+        }
+        (m, rng)
+    }
+
+    /// Screen settings for the tests: margin 0, warm 20, nothing ignored, no own-label rule.
+    ///
+    /// # Arguments
+    /// * `action` - what the screen does with a flagged row.
+    ///
+    /// # Returns
+    /// The `Screen`.
+    fn screen(action: ScreenAction) -> Screen {
+        Screen { margin: 0.0, warm: 20, ignore: usize::MAX, own_z: None, action }
+    }
+
+    #[test]
+    fn screen_questions_a_row_the_memory_places_elsewhere() {
+        let (m, mut rng) = two_class_memory(None);
+        let s = screen(ScreenAction::Audit);
+        let x = blob(&mut rng, 0); // a class-0 row ...
+        let (other, saved) = m.compare(&x, 1, &s).expect("both labels are warm"); // ... claimed as class 1
+        assert_eq!(other, 0);
+        assert!(saved > 0.0, "the memory should save bits by moving it to class 0, saved {saved}");
+        let (_, saved_right) = m.compare(&x, 0, &s).expect("both labels are warm");
+        assert!(saved_right < 0.0, "a correct label should not be questioned, saved {saved_right}");
+    }
+
+    #[test]
+    fn screen_waits_for_the_claimed_label_to_warm_up() {
+        let (m, mut rng) = two_class_memory(None);
+        let s = Screen { warm: 1000, ..screen(ScreenAction::Audit) };
+        assert!(m.compare(&blob(&mut rng, 0), 1, &s).is_none());
+        let s = Screen { ignore: 1, ..screen(ScreenAction::Audit) };
+        assert!(m.compare(&blob(&mut rng, 0), 1, &s).is_none(), "an ignored label is never screened");
+    }
+
+    #[test]
+    fn learn_screened_follows_the_action() {
+        for (action, learned, label_counts) in [(ScreenAction::Audit, true, [30, 31]), (ScreenAction::Drop, false, [30, 30]), (ScreenAction::Relabel, true, [31, 30])] {
+            let (mut m, mut rng) = two_class_memory(Some(screen(action)));
+            let x = blob(&mut rng, 0);
+            assert_eq!(m.learn_screened(&x, 1, 7), learned, "{action:?}");
+            assert_eq!([m.per_label[0], m.per_label[1]], label_counts, "{action:?}");
+            assert_eq!(m.screened.len(), 1);
+            assert!(m.screened[0].flagged && m.screened[0].row == 7 && m.screened[0].other == 0);
+        }
+    }
+
+    #[test]
+    fn no_screen_is_plain_learn() {
+        let (mut a, mut rng) = two_class_memory(None);
+        let (mut b, _) = two_class_memory(None);
+        let x = blob(&mut rng, 0);
+        a.learn(&x, 1);
+        assert!(b.learn_screened(&x, 1, 0));
+        assert_eq!(a.export_bytes(), b.export_bytes());
+        assert!(b.screened.is_empty());
+    }
+
+    #[test]
+    fn own_outlier_rule_needs_a_row_unusual_for_its_label() {
+        // a class-0 row claimed as class 1 sits far from class 1, so it is an outlier there; the same row claimed
+        // correctly is not, and a threshold nobody reaches turns the flag off
+        let s = Screen { own_z: Some(2.0), ..screen(ScreenAction::Audit) };
+        let (mut m, mut rng) = two_class_memory(Some(s));
+        for _ in 0..30 {
+            let x = blob(&mut rng, 1);
+            m.learn_screened(&x, 1, 0); // fills the running statistics of class 1
+        }
+        let x = blob(&mut rng, 0);
+        m.learn_screened(&x, 1, 1);
+        let f = m.screened.last().unwrap();
+        assert!(f.own_z > 2.0 && f.flagged, "own_z {}", f.own_z);
+        m.screen = Some(Screen { own_z: Some(1e9), ..s });
+        let x = blob(&mut rng, 0);
+        m.learn_screened(&x, 1, 2);
+        assert!(!m.screened.last().unwrap().flagged);
     }
 }

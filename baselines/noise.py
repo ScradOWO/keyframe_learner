@@ -20,17 +20,35 @@ KINDS = ("uniform", "nearest", "missing")
 
 
 def _unit_rms(X):
-    """Float32 rows scaled to root-mean-square 1 (the scaling of `data.prep`)."""
+    """Scale feature rows to root-mean-square 1, the scaling `data.prep` applies.
+
+    Args:
+        X: array-like (n x d), feature rows.
+
+    Returns:
+        float32 array (n x d), each row divided by its RMS (floored at 1e-6).
+    """
     X = np.asarray(X, np.float32)
     return X / np.maximum(np.sqrt((X * X).mean(1, keepdims=True)), 1e-6)
 
 
 def corrupt_labels(X, y, classes, p, kind="uniform", seed=0):
-    """Learning rows with a share `p` of them mislabelled or dropped.
+    """Corrupt a share of one task's learning rows: relabel them (uniform or nearest) or drop them (missing).
 
-    X: rows (n x d), y: labels (n), classes: the labels of the task. Returns (X, y, info); the inputs are not changed.
-    info: kind, p, rows (n before), corrupted (count), kept (rows returned), index (sorted row numbers chosen), and
-    confusion ({"a->b": count} for the relabelling kinds)."""
+    Exactly round(p * n) rows are chosen without replacement, seeded. The inputs are not changed.
+
+    Args:
+        X: array (n x d), feature rows.
+        y: array (n), the rows' labels.
+        classes: iterable of ints, the labels belonging to the task; every label in y must be one of them.
+        p: float in [0, 1), share of rows to corrupt.
+        kind: "uniform" (another class of the task at random), "nearest" (the other class with the closest mean) or "missing" (row dropped).
+        seed: int, seed of the draw.
+
+    Returns:
+        (X, y, info). X and y are the corrupted copies (fewer rows under "missing"). info is a dict: kind, p, rows (n before),
+        corrupted (count), kept (rows returned), index (sorted row numbers chosen) and confusion ({"a->b": count}, relabelling kinds).
+    """
     if kind not in KINDS:
         raise ValueError(f"noise kind must be one of {KINDS}, not {kind!r}")
     if not 0 <= p < 1:
