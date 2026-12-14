@@ -1,4 +1,4 @@
-//! Tests for the invariants in CLAUDE.md, plus the code-length shortcut.
+//! Tests for the invariants in docs/memory.md, plus the code-length shortcut.
 //! Authors: Atharva Keskar, Romit Basak, Darshan Kedari. Date: 2026-11-29. CS 7170 Advanced Perception.
 
 use super::*;
@@ -19,6 +19,7 @@ fn class_rows(label: usize, n: usize, modes: usize, seed: u64) -> Vec<(usize, Ve
     }).collect()
 }
 
+/// Assemble a reproducible task for the specified classes.
 fn task(labels: &[usize], n: usize, modes: usize, seed: u64) -> Task {
     Task { allowed: labels.to_vec(), rows: labels.iter().flat_map(|&l| class_rows(l, n, modes, seed)).collect() }
 }
@@ -28,10 +29,12 @@ fn queries(rows: &[(usize, Vec<f32>)]) -> Vec<f32> {
     rows.iter().flat_map(|(_, x)| x.iter().copied().chain([0.5])).collect()
 }
 
+/// Use a small test configuration with a selectable growth rule.
 fn cfg(growth: Growth) -> Cfg {
     Cfg { k: K, r: 4, z: 3.0, q: 16.0, shrink: 30.0, growth, pool: 40 }
 }
 
+/// Compare the optimized score with its direct calculation.
 #[test]
 fn fast_bits_match_dense() {
     let mut rng = Rng::new(3);
@@ -42,6 +45,7 @@ fn fast_bits_match_dense() {
     }
 }
 
+/// Reload and extend a task, then compare the original records byte for byte.
 #[test]
 fn frozen_keyframes_are_byte_identical_after_later_learning_and_sleep() {
     let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 1);
@@ -65,6 +69,7 @@ fn frozen_keyframes_are_byte_identical_after_later_learning_and_sleep() {
     assert_eq!(&state2[head..head + rec], tail1);
 }
 
+/// Compare scores with and without the optional coefficient file.
 #[test]
 fn dropping_deltas_does_not_change_scores() {
     let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 4);
@@ -83,6 +88,7 @@ fn dropping_deltas_does_not_change_scores() {
     assert_eq!(back.deltas_bytes(), m.deltas_bytes());
 }
 
+/// Audit creation logs for a strict reduction in description length.
 #[test]
 fn keyframes_beyond_the_first_need_a_drop_in_total_bits() {
     let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 5);
@@ -99,6 +105,7 @@ fn keyframes_beyond_the_first_need_a_drop_in_total_bits() {
     assert!(m.kfs.len() > 4, "multi-mode classes should earn more than one keyframe each");
 }
 
+/// Exercise both outcomes of the pool cost test.
 #[test]
 fn pool_candidate_that_does_not_pay_is_rejected_and_one_that_does_is_kept() {
     let c = cfg(Growth::Dl);
@@ -122,6 +129,7 @@ fn pool_candidate_that_does_not_pay_is_rejected_and_one_that_does_is_kept() {
     assert_eq!(m.kfs.len(), 1);
 }
 
+/// Repeat scoring with different worker counts and check every seen class.
 #[test]
 fn scores_are_finite_and_deterministic_across_runs_and_threads() {
     let run = || {
@@ -141,6 +149,7 @@ fn scores_are_finite_and_deterministic_across_runs_and_threads() {
     }
 }
 
+/// Refuse labels absent from the declared task split.
 #[test]
 fn a_task_cannot_contain_labels_outside_its_classes() {
     let mut t = task(&[0, 1], 50, 1, 11);
@@ -158,6 +167,7 @@ fn a_task_cannot_contain_labels_outside_its_classes() {
     assert!(parse_task(&b).is_err());
 }
 
+/// Check that the fixed-growth ablation never adds a second patch.
 #[test]
 fn one_keyframe_per_class_mode_keeps_one() {
     let mut m = Mem::new(cfg(Growth::One), 0.1, 10, 12);
@@ -165,6 +175,7 @@ fn one_keyframe_per_class_mode_keeps_one() {
     assert_eq!(m.kfs.len(), 2);
 }
 
+/// Require correct labels on separated synthetic clusters.
 #[test]
 fn memory_classifies_its_classes() {
     let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 13);
@@ -178,6 +189,7 @@ fn memory_classifies_its_classes() {
     assert!(ok as f32 / test.len() as f32 > 0.95);
 }
 
+/// Check the routing statistic on training members.
 #[test]
 fn gate_z_scores_are_finite_and_members_sit_inside_their_gate() {
     let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 14);
@@ -194,6 +206,7 @@ fn gate_z_scores_are_finite_and_members_sit_inside_their_gate() {
     assert!(z.chunks(N_CLASSES).all(|row| row[5] == f32::NEG_INFINITY));
 }
 
+/// Test compatibility with states saved before gate statistics were added.
 #[test]
 fn version_one_state_files_still_load_without_statistics() {
     let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 15);
@@ -217,6 +230,7 @@ fn version_one_state_files_still_load_without_statistics() {
     assert_eq!(old.score(&q, 2), m.score(&q, 2), "statistics must not change the scores");
 }
 
+/// Sample frozen models and classify their synthetic members.
 #[test]
 fn pseudo_examples_come_from_the_keyframes_and_are_classified_as_their_class() {
     let mut m = Mem::new(cfg(Growth::Dl), 0.1, 10, 16);

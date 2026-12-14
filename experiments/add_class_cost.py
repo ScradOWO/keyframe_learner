@@ -54,6 +54,7 @@ def memory_add(kf, state1, X, c, workdir):
 
 
 def main():
+    """Measure independent class additions from the same task 1 state."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--kf-run", required=True, help="run folder with kf/main/state1.kfm and kf/object_space.npz")
     ap.add_argument("--base-run", required=True, help="baseline run, for the linear heads' calibration-chosen lr and wd")

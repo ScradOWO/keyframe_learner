@@ -18,8 +18,7 @@ ARCHIVES = {
     "coco": ("val2017.zip", "4f7e2ccb2866ec5041993c9cf2a952bbed69647b115d0f74da7ce8f4bef82f05",
              ["https://s3.amazonaws.com/images.cocodataset.org/zips/", "https://images.cocodataset.org/zips/"]),
 }
-REVISIONS = {"facebook/sam-vit-base": "70c1a07f894ebb5b307fd9eaaee97b9dfc16068f",
-             "facebook/dinov2-base": "f9e44c814b77203eaa57a6bdbbd535f21ede1415"}
+REVISIONS = C.REVISIONS
 PARTS = (".rows.tsv", ".feat.f16", ".rle.jsonl", ".done")
 
 

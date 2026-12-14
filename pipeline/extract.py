@@ -175,6 +175,7 @@ def check_config(qdir, shard_size):
 
 
 def main():
+    """Claim pending shards, encode their crops and mark completed writes."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--queue", required=True)
     ap.add_argument("--shard-size", type=int, default=50)

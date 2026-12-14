@@ -1,2 +1,0 @@
-# Preserve PDF cross-reference byte offsets on every checkout.
-/output/pdf/*.pdf binary

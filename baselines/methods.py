@@ -52,12 +52,14 @@ class Learner:
     name = "learner"
 
     def __init__(self):
+        """Start with an empty list of observed classes."""
         self.seen = []
 
     def tune(self, Xval, yval):
         """Default: nothing to tune."""
 
     def _register(self, y):
+        """Track all seen classes, preserving the order used by the classifier."""
         for c in sorted(set(int(v) for v in y)):
             if c not in self.seen:
                 self.seen.append(c)
@@ -69,11 +71,13 @@ class NCM(Learner):
     name = "ncm"
 
     def __init__(self):
+        """Allocate one sum vector and count per class."""
         super().__init__()
         self.sum = np.zeros((N_CLASSES, D), np.float64)
         self.n = np.zeros(N_CLASSES, np.int64)
 
     def learn(self, task, X, y):
+        """Update sufficient statistics using only the incoming boxes."""
         self._register(y)
         for c in np.unique(y):
             m = y == c
@@ -81,6 +85,7 @@ class NCM(Learner):
             self.n[c] += int(m.sum())
 
     def scores(self, X):
+        """Return negative squared distances to observed class means."""
         mu = (self.sum[self.seen] / self.n[self.seen, None]).astype(np.float32)
         d2 = (X * X).sum(1, keepdims=True) - 2 * X @ mu.T + (mu * mu).sum(1)[None]
         S = np.zeros((len(X), N_CLASSES), np.float32)
@@ -88,6 +93,7 @@ class NCM(Learner):
         return mask_unseen(S, self.seen)
 
     def parts(self):
+        """Count one mean and one count for each observed class."""
         return B.ncm_parts(len(self.seen), D)
 
 
@@ -99,6 +105,7 @@ class SLDA(Learner):
     EPS_GRID = (1e-4, 1e-2, 0.1, 0.5)
 
     def __init__(self, eps=0.1):
+        """Initialize class sums and the shared second moment."""
         super().__init__()
         self.eps = eps
         self.sum = np.zeros((N_CLASSES, D), np.float64)
@@ -107,6 +114,7 @@ class SLDA(Learner):
         self._W = None
 
     def learn(self, task, X, y):
+        """Accumulate class and covariance statistics and invalidate the cached weights."""
         self._register(y)
         X64 = X.astype(np.float64)
         self.S2 += X64.T @ X64
@@ -127,6 +135,7 @@ class SLDA(Learner):
         self._W = (W.astype(np.float32), (-0.5 * (W * mu).sum(1)).astype(np.float32))
 
     def tune(self, Xval, yval):
+        """Choose covariance shrinkage using known calibration boxes."""
         best, best_acc = self.eps, -1.0
         for e in self.EPS_GRID:
             self.eps, self._W = e, None
@@ -136,6 +145,7 @@ class SLDA(Learner):
         self.eps, self._W = best, None
 
     def scores(self, X):
+        """Apply the cached linear discriminants to the input features."""
         if self._W is None:
             self._fit()
         W, b = self._W
@@ -144,6 +154,7 @@ class SLDA(Learner):
         return mask_unseen(S, self.seen)
 
     def parts(self):
+        """Count shared covariance and observed class statistics."""
         return B.slda_parts(len(self.seen), D)
 
 
@@ -152,11 +163,13 @@ class OneNN(Learner):
     name = "knn"
 
     def __init__(self, device=None):
+        """Choose the search device and initialize an empty feature bank."""
         super().__init__()
         self.device = device or pick_device()
         self.X, self.y = None, None
 
     def learn(self, task, X, y):
+        """Append every new feature and label to the search bank."""
         torch = get_torch()
         self._register(y)
         Xt = torch.as_tensor(X, dtype=torch.float16, device=self.device)
@@ -165,6 +178,7 @@ class OneNN(Learner):
         self.y = yt if self.y is None else torch.cat([self.y, yt])
 
     def scores(self, X):
+        """Find each class minimum in chunks to bound the distance matrix size."""
         torch = get_torch()
         q = torch.as_tensor(X, dtype=torch.float32, device=self.device)
         best = torch.full((len(q), N_CLASSES), float("inf"), device=self.device)
@@ -178,6 +192,7 @@ class OneNN(Learner):
         return mask_unseen(S, self.seen)
 
     def parts(self):
+        """Charge storage for every retained feature and label."""
         return B.knn_parts(0 if self.X is None else len(self.X), D)
 
 
@@ -190,6 +205,7 @@ class LinearHead(Learner):
     """
 
     def __init__(self, mode, budget_bytes=None, epochs=30, wd=1e-4, lr=1e-3, seed=0, device=None):
+        """Configure the training mode, optimizer settings, seed and replay limit."""
         super().__init__()
         assert mode in ("joint", "ft", "replay")
         assert mode != "replay" or budget_bytes, "replay needs a byte budget"
@@ -202,6 +218,7 @@ class LinearHead(Learner):
         self.buf = {}                        # replay only: class -> (X, y) exemplars
 
     def _head(self):
+        """Initialize the classifier on the chosen device."""
         torch = get_torch()
         torch.manual_seed(self.seed)
         return torch.nn.Linear(D, N_CLASSES).to(self.device)
@@ -225,6 +242,7 @@ class LinearHead(Learner):
                 opt.step()
 
     def learn(self, task, X, y):
+        """Select joint, new-only or replay data and update the classifier."""
         self._register(y)
         if self.mode == "joint":
             self.all_X.append(X)
@@ -255,12 +273,14 @@ class LinearHead(Learner):
         return max(0, int((self.budget - head) // (D * B.FLOAT_BYTES + 1)))
 
     def scores(self, X):
+        """Return logits for the classes the head has learned."""
         torch = get_torch()
         with torch.no_grad():
             out = self.W(torch.as_tensor(X, dtype=torch.float32, device=self.device) / D ** 0.5).cpu().numpy()
         return mask_unseen(out, self.seen)
 
     def parts(self):
+        """Count the classifier and any examples needed for later updates."""
         if self.mode == "joint":
             return B.replay_parts(len(self.seen), sum(len(a) for a in self.all_y), D)
         if self.mode == "ft":

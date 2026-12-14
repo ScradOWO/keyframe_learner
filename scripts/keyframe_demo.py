@@ -28,6 +28,7 @@ def predict(run, img, props, feat):
                 ("share", "raw:s95") and float(r["accept"]) == .95 and float(r["obj_alpha"]) == .5]
     if not rows or any("bias" in r["method"] or float(r["obj_keep"]) != 1 for r in rows):
         raise ValueError("expected the unbiased raw:s95 reference with alpha=0.5 and no proposal cut")
+    # Restore the shared projection and ranker without looking at training data.
     space = KF.load_space(run / "kf/object_space.npz")
     ranker = O.Objectness(rows[0]["objectness"])
     ranker.model = O.Logistic()
@@ -37,6 +38,7 @@ def predict(run, img, props, feat):
     P = dict(image_id=np.repeat("photo", len(props)), feat=feat, box=np.array([p[0] for p in props], np.float32),
              sam_iou=np.array([round(p[1], 4) for p in props], np.float32), area=np.array([p[2] for p in props]))
     obj = ranker.prob(ranker.score(P, {"photo": img.size}, data.prep)) if props else None
+    # Send identical proposal features to every frozen task checkpoint.
     with tempfile.TemporaryDirectory() as tmp:
         mem = KF.KeyframeMemory(space, tmp)
         for r in rows:
@@ -75,7 +77,7 @@ def main():
     ap.add_argument("run", type=Path)
     ap.add_argument("image", type=Path)
     ap.add_argument("output", type=Path)
-    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--device", default="cpu", help="cpu (default) or cuda")
     ap.add_argument("--top", type=int, default=3)
     a = ap.parse_args()
     if a.top < 1:

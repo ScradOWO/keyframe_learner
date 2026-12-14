@@ -45,6 +45,7 @@ def iou_matrix(a, b):
 
 
 def main():
+    """Measure detection errors under controlled proposal and label substitutions."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-test-shards", type=int, default=None)
     ap.add_argument("--task", type=int, default=0)
@@ -95,6 +96,7 @@ def main():
     ann = os.path.join(C.INDEX, "eval", "Annotations")
 
     def report(name, dets):
+        """Evaluate one diagnostic setting and save the metrics immediately."""
         r = owod_eval.evaluate_owod(dets, a.task, ann, imageset)
         rows.append({"setting": name, **{k: r[k] for k in ("known_map50", "u_recall", "a_ose", "wi")}})
         runlog.write_metrics(run_dir, rows, "diagnose.csv")

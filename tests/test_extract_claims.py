@@ -23,10 +23,12 @@ def _grab(args):
 
 class ClaimTests(unittest.TestCase):
     def setUp(self):
+        """Create an isolated temporary directory for the test fixtures."""
         self.dir = tempfile.TemporaryDirectory()
         self.base = os.path.join(self.dir.name, "000007")
 
     def tearDown(self):
+        """Release the temporary fixtures after each test."""
         self.dir.cleanup()
 
     def test_first_claim_wins_and_second_fails(self):

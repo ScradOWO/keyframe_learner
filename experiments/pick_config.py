@@ -97,6 +97,7 @@ def pick_scorer(run_dirs):
 
 
 def main():
+    """Select a memory or ranking configuration from calibration scores."""
     ap = argparse.ArgumentParser()
     ap.add_argument("what", choices=("memory", "scorer"))
     ap.add_argument("runs", nargs="+", help="run folders (globs allowed)")

@@ -21,15 +21,18 @@ fn get<T: std::str::FromStr>(a: &HashMap<String, String>, name: &str, default: T
     a.get(name).map(|v| v.parse().unwrap_or_else(|_| die(&format!("bad value for --{name}: {v}")))).unwrap_or(default)
 }
 
+/// Require a named CLI argument and display a useful error if missing.
 fn need<'a>(a: &'a HashMap<String, String>, name: &str) -> &'a str {
     a.get(name).map(|s| s.as_str()).unwrap_or_else(|| die(&format!("missing --{name}")))
 }
 
+/// Print the failure reason and return a nonzero process status.
 fn die(msg: &str) -> ! {
     eprintln!("kfmem: {msg}");
     exit(2)
 }
 
+/// Load the requested file or report the failing path.
 fn read(path: &str) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")))
 }
@@ -41,6 +44,7 @@ fn write(path: &str, bytes: &[u8]) {
     std::fs::rename(&tmp, path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
 }
 
+/// Resolve the thread count from CLI flags, environment and hardware.
 fn threads(a: &HashMap<String, String>) -> usize {
     let auto = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     get(a, "threads", std::env::var("KFMEM_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(auto)).max(1)
@@ -126,6 +130,7 @@ fn info(a: &HashMap<String, String>) {
     println!("{{\"keyframes\": {n_kf}, \"directions\": {dirs}, \"delta_floats\": {deltas}, \"k\": {}, \"r\": {}, \"growth\": \"{}\"}}", m.cfg.k, m.cfg.r, m.cfg.growth.name());
 }
 
+/// Dispatch a single learning, scoring or inspection command.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { die("usage: kfmem step|score|info|sample --name value ...") };

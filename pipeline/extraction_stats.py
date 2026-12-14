@@ -24,6 +24,7 @@ QUEUES = ["q0_test", "q1_val", "q2_t1", "q3_coco"]
 
 
 def main():
+    """Summarize the coverage and timing of completed shards."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="extraction_stats")
     ap.add_argument("--shard-size", type=int, default=50)

@@ -1,38 +1,72 @@
 # Open-World Keyframe Detection
 
-**Atharva Keskar, Romit Basak, Darshan Kedari** · CS 7170 Advanced Perception · Northeastern University · December 13, 2026
+**Atharva Keskar, Romit Basak, Darshan Kedari** · CS 7170 Advanced Perception · Northeastern University · December 14, 2026<br>
+**Development OS** CachyOS Linux (x86-64). Evaluation also ran on Linux on Explorer and Modal.<br>
+**Time travel days requested** 0. The final deadline is fixed.
 
-Can a detector learn new classes, flag unfamiliar objects and still recognize old classes without keeping every training example? We test this across four tasks and 80 classes with a compressed memory written in Rust.
+Can a detector recognize familiar objects, flag unfamiliar ones and learn new classes without retaining every past example? We tested this on 80 classes introduced in four M-OWODB tasks. SAM proposes boxes. Frozen DINOv2 encodes each image crop as 768 numbers. A Rust learner represents each class with one or more local groups called keyframes. Each stores a center, directions of variation and a measure of spread.
 
-## How it works
+The cheapest encoding wins. If even that encoding costs too much, the crop is unknown. The learner freezes old keyframes after each task. New classes can still win predictions on old objects.
 
-1. SAM proposes boxes. Frozen DINOv2 turns each crop into a 768-dimensional feature. Every method uses the same cached proposals and features.
-2. The memory represents each class with one or more keyframes. Each stores an anchor and a few directions of variation. A new keyframe must reduce the total cost of encoding the examples.
-3. After each task, the learner consolidates and freezes its keyframes. It can discard individual examples without changing predictions.
-4. At inference, the class that encodes a crop in the fewest bits wins. If even the best match exceeds a calibrated threshold, the detector labels it **unknown**.
+## Try it without the datasets
 
-## Results
+Open [the interactive demo](docs/memory_demo.html) in a browser after downloading the project. Move the query, try **Empty gap**, then select **Close call** and switch tasks. The 2D examples illustrate nearest neighbor, class means and keyframes with synthetic inputs.
 
-We evaluated all **9,119 unique M-OWODB test images** with a **subset of the training and calibration data**. The exploratory memory used **94.6% less inference storage than 1-NN** and scored 0.92 points higher on known-class mAP50 after task 4.
-
-| Method | mAP50 ↑ | Inference memory ↓ | Task 1 AP loss ↓ |
-|---|---:|---:|---:|
-| Keyframes · K=256, q=16 (reference) | 7.65 | 1.03 MB | 0.09 |
-| Keyframes · K=768, q=4 (exploratory) | 10.08 | 2.08 MB | 0.59 |
-| 1-nearest neighbour | 9.16 | 38.19 MB | 0.85 |
-| Streaming LDA | 10.06 | 1.30 MB | 1.28 |
-| Joint linear head | 10.46 | 38.31 MB | −0.02 |
-
-AP loss measures the change on the first 20 classes from task 1 to task 4. Memory uses the same two-byte accounting per float for every method and excludes shared models. [All six baselines, unknown recall, actual checkpoint sizes and limitations](docs/full_test.md)
-
-## Run the project
-
-With Rust and Cargo installed, the memory tests run without datasets or a GPU.
+Run these commands from the repository root. The first command checks the archived results with Python 3.12 alone. The Rust crate uses the standard library and builds offline. We tested Rust 1.99.1.
 
 ```bash
-cargo test --manifest-path memory/Cargo.toml --release --locked
+python3 -m unittest discover -s tests -p test_submission.py
+cargo build --manifest-path memory/Cargo.toml --release --locked --offline
+cargo test --manifest-path memory/Cargo.toml --release --locked --offline
+memory/target/release/kfmem info --state demo/reference/kf/main/state4.kfm
 ```
 
-For data preparation, evaluation and the image demo, follow the [reproduction guide](docs/local_study.md). Datasets, model weights and feature caches stay outside Git.
+The last command reads the included task 4 reference checkpoint. It should report 137 keyframes, K=256 and a maximum of 16 directions per keyframe.
 
-[Memory design](docs/memory.md) · [Evaluation protocol](docs/eval_protocol.md) · [Earlier experiments and original README](README_OLD.md)
+## Run detection on a photo
+
+Use a Linux environment with Python 3.12, venv, pip and the Rust build above. The following commands work in Bash and fish. The first setup needs internet access to install packages and download the two public model snapshots. A CPU works for the demo. For an NVIDIA GPU, install a compatible PyTorch build and use `--device cuda`.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python pipeline/download_weights.py
+.venv/bin/python scripts/keyframe_demo.py demo/reference /path/to/photo.jpg results/photo --device cpu --top 3
+```
+
+Replace the image path with a local RGB photo. Choose a fresh output directory on each run. The program writes annotated images `task1.jpg` through `task4.jpg` and matching JSON files with every post-NMS detection, confidence and box. It scores the same proposals at each stage. The [reference model](demo/reference/README.md) contains learned parameters for inference. Training images, cached crop features, masks and member deltas stay out of the submission.
+
+## Results on the full benchmark
+
+The study uses **389,421 labeled training boxes**, 3,978 calibration images and **9,119 unique test images**. The shared test cache contains 763,155 proposals. Results below use the same ranking weight (α = 0.5) and a cutoff calibrated to accept 95% of known calibration boxes. Loss is the decrease in AP on the original 20 classes from task 1 to task 4. Lower loss is better.
+
+| Method | Seeds | Task 4 mAP50 ↑ | Task 1 AP loss ↓ | Inference MB ↓ |
+|---|---:|---:|---:|---:|
+| Keyframes, K=256, q=16 (reference) | 3 | 8.55 | 0.78 | 1.581 |
+| Keyframes, K=768, q=4 (exploratory) | 3 | 10.48 | 1.86 | 9.567 |
+| Linear replay at reference budget | 3 | 6.98 | 12.23 | 1.476 |
+| 1-nearest neighbor | 1 | 9.76 | 2.51 | 598.540 |
+| Nearest class mean | 1 | 8.87 | 1.91 | 0.123 |
+| Streaming LDA | 1 | 10.26 | 2.52 | 1.303 |
+| Joint linear head | 1 | 11.33 | 1.46 | 598.663 |
+| Fine-tuned linear head | 1 | 1.02 | 23.72 | 0.123 |
+
+The reference lost fewer AP points than matched replay. The exploratory memory used 98.4% fewer inference bytes than 1-NN. Streaming LDA came within 0.22 mAP50 points while using substantially less storage than the exploratory memory. Single-seed baselines limit the conclusions we can draw from small gaps.
+
+Memory budgets charge two bytes per float across methods. The actual Rust checkpoints use 32-bit floats. The parameter q affects the decision to grow the memory. It does not quantize the saved model.
+
+[All results and limitations](docs/results/README.md) · [Comparison CSV](docs/results/comparison.csv) · [Full reproduction instructions](docs/reproduce.md)
+
+## Code map
+
+| Directory | Purpose |
+|---|---|
+| [pipeline](pipeline/) | Build the split index, generate SAM proposals and cache DINOv2 features |
+| [memory](memory/) | Rust learner, checkpoint formats, scoring and invariant tests |
+| [baselines](baselines/) | Memory adapter, comparison methods, objectness and detection |
+| [eval](eval/) | ORE reference evaluator, published splits, byte accounting and run metadata |
+| [experiments](experiments/) | Local runs, optional cloud jobs, ablations and tables |
+| [tests](tests/) | Data isolation, scoring, calibration, evaluator and submission checks |
+
+[Memory design](docs/memory.md) · [Baseline methods](docs/baselines.md) · [Cache format](docs/cache_format.md) · [Evaluation protocol](docs/eval_protocol.md)

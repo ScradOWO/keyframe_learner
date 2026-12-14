@@ -39,6 +39,7 @@ def _install_stubs():
         np.str = str
 
     def mod(name, **attrs):
+        """Register a minimal module for imports made by the upstream evaluator."""
         m = types.ModuleType(name)
         m.__dict__.update(attrs)
         sys.modules[name] = m
@@ -47,11 +48,13 @@ def _install_stubs():
     class PathManager:
         @staticmethod
         def open(path, mode="r"):
+            """Use ordinary files in place of the distributed file manager."""
             return open(path, mode)
 
     class DatasetEvaluator:
         pass
 
+    # Reproduce single-process file access and gathering without Detectron2.
     comm = types.SimpleNamespace(gather=lambda data, dst=0: [data], is_main_process=lambda: True)
     if "fvcore" not in sys.modules:
         mod("fvcore"), mod("fvcore.common")
@@ -111,6 +114,7 @@ def evaluate_owod(dets, task, ann_dir, imageset_file, dedupe=False, log=None):
         with open(path, "w") as f:
             f.write("\n".join(ids) + "\n")
 
+    # Initialize the upstream evaluator with the current task boundaries.
     ev = object.__new__(mod.PascalVOCDetectionEvaluator)
     ev._dataset_name = "owod"
     ev._anno_file_template = os.path.join(ann_dir, "{}.xml")
@@ -134,6 +138,7 @@ def evaluate_owod(dets, task, ann_dir, imageset_file, dedupe=False, log=None):
     real_voc_eval = mod.voc_eval
 
     def recording_voc_eval(detpath, annopath, imagesetfile, classname, **kw):
+        """Keep the official per-class output while allowing the original evaluation to continue."""
         out = real_voc_eval(detpath, annopath, imagesetfile, classname, **kw)
         per_class[classname] = out
         return out
@@ -147,6 +152,7 @@ def evaluate_owod(dets, task, ann_dir, imageset_file, dedupe=False, log=None):
     finally:
         mod.voc_eval = real_voc_eval
 
+    # Report previous, current and all known classes separately.
     names = ev._class_names
     ap = np.array([per_class[n][2] * 100 for n in names])
     rec_last = np.array([per_class[n][0][-1] * 100 if len(per_class[n][0]) else 0.0 for n in names])

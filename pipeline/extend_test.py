@@ -35,6 +35,7 @@ def prepare(root, *, read_only=False):
         extract.check_config(str(q), 50)
     with (PILOT / "data/index/images.jsonl").open() as f:
         records = [json.loads(line) for line in f]
+    # Verify the pilot test IDs before assigning more shard numbers.
     original = sorted((PILOT / "cache/q0_test").glob("*.done"))
     cached = [i for marker in original for i in json.loads((q / marker.name).read_text())["ids"]]
     test = set(index.read_ids("all_task_test"))
@@ -45,6 +46,7 @@ def prepare(root, *, read_only=False):
     info, gt = index.load_coco({i for i in missing if C.image_source(i) == "coco"}, splits=("val2017",))
     C.RAW = str(ROOT / "voc")
     out = root / "data/index"
+    # Preserve every existing shard number during a resume.
     pending = []
     for k, i in enumerate(missing, start=len(original)):
         source = C.image_source(i)

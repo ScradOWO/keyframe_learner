@@ -68,6 +68,7 @@ def cells(run_dirs, tasks=None):
 
 
 def main():
+    """Collect matched baseline and memory runs into benchmark tables."""
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
     ap.add_argument("--scorer", default="geom", choices=("geom", "geom+feat"))

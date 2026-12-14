@@ -27,6 +27,7 @@ def props(ids, boxes, sam_iou=None, area=None, feat=None):
 
 class Geometry(unittest.TestCase):
     def test_features(self):
+        """Check geometric descriptors on boxes with known coordinates."""
         P = props(["a", "a", "b"], [[0, 0, 100, 100], [10, 10, 30, 30], [40, 40, 60, 80]], area=[5000, 400, 400])
         F = O.geom_features(P, {"a": (100, 100), "b": (200, 200)})
         col = {n: F[:, i] for i, n in enumerate(O.GEOM_NAMES)}
@@ -37,6 +38,7 @@ class Geometry(unittest.TestCase):
         np.testing.assert_allclose(col["elongation"][2], np.log(2), rtol=1e-5)
 
     def test_best_overlaps_split_seen_and_later(self):
+        """Distinguish proposals overlapping known objects from those on later classes."""
         P = props(["a", "a", "a"], [[0, 0, 10, 10], [50, 50, 60, 60], [80, 80, 90, 90]])
         G = {"image_id": np.array(["a", "a", "a"]), "label": np.array([3, 45, 7]), "difficult": np.array([0, 0, 1]),
              "box": np.array([[0, 0, 10, 10], [50, 50, 60, 60], [80, 80, 90, 90]], np.float32)}
@@ -47,11 +49,13 @@ class Geometry(unittest.TestCase):
 
 class Scoring(unittest.TestCase):
     def test_auc_and_ap(self):
+        """Check ranking metrics on a small ordered example."""
         self.assertAlmostEqual(O.auc(np.array([1, 2, 3, 4.]), np.array([0, 0, 1, 1])), 1.0)
         self.assertAlmostEqual(O.auc(np.array([1, 1, 1, 1.]), np.array([0, 1, 0, 1])), 0.5)
         self.assertAlmostEqual(O.average_precision(np.array([4, 3, 2, 1.]), np.array([1, 0, 1, 0])), (1 + 2 / 3) / 2)
 
     def test_logistic_separates(self):
+        """Fit a binary objectness model to separable inputs."""
         rng = np.random.default_rng(0)
         X = np.concatenate([rng.normal(1, 1, (300, 5)), rng.normal(-1, 1, (900, 5))])
         y = np.r_[np.ones(300), np.zeros(900)]
@@ -59,6 +63,7 @@ class Scoring(unittest.TestCase):
         self.assertGreater(O.auc(s, y), 0.95)
 
     def test_keep_threshold(self):
+        """Check proposal retention at the selected cutoff."""
         s = np.arange(100, dtype=float)
         obj = np.zeros(100, bool)
         obj[50:] = True
@@ -66,6 +71,7 @@ class Scoring(unittest.TestCase):
         self.assertAlmostEqual((s[obj] >= thr).mean(), 0.9, places=2)
 
     def test_feature_model_runs(self):
+        """Exercise the feature ranker on synthetic proposals."""
         rng = np.random.default_rng(1)
         feat = rng.standard_normal((40, 768)).astype(np.float16)
         feat[:20] += 2

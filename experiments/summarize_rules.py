@@ -34,6 +34,7 @@ def best_alpha_rules(rows):
 
 
 def main():
+    """Compare threshold rules using the selected ranking weights."""
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--out", default=None)

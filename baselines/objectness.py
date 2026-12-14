@@ -91,9 +91,11 @@ class Logistic:
     """L2-regularised logistic regression on standardised inputs, class-balanced, full-batch gradient descent."""
 
     def __init__(self, l2=1e-3, iters=400, lr=0.5):
+        """Set the penalty, iteration count and step size for the binary ranker."""
         self.l2, self.iters, self.lr = l2, iters, lr
 
     def fit(self, X, y):
+        """Standardize training inputs and fit the regularized objectness weights."""
         X = np.asarray(X, np.float32)
         self.mu, self.sd = X.mean(0), X.std(0) + 1e-6
         Z = (X - self.mu) / self.sd
@@ -109,6 +111,7 @@ class Logistic:
         return self
 
     def score(self, X):
+        """Apply the saved training normalization and linear weights."""
         return ((np.asarray(X, np.float32) - self.mu) / self.sd) @ self.w + self.b
 
 
@@ -116,11 +119,13 @@ class Objectness:
     """One objectness scorer: 'sam_iou' (raw SAM confidence), 'geom', 'feat' or 'geom+feat' (logistic models)."""
 
     def __init__(self, kind):
+        """Select the proposal signal shared across classification methods."""
         assert kind in KINDS, kind
         self.kind = kind
         self.model = None
 
     def _inputs(self, P, sizes, prep):
+        """Assemble geometric descriptors, normalized crop features or both."""
         if self.kind == "geom":
             return geom_features(P, sizes)
         if self.kind == "feat":
@@ -134,6 +139,7 @@ class Objectness:
         return self
 
     def score(self, P, sizes, prep):
+        """Use SAM quality directly or evaluate the fitted ranker."""
         if self.kind == "sam_iou":
             return P["sam_iou"].astype(np.float64)
         return self.model.score(self._inputs(P, sizes, prep))

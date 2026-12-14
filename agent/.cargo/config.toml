@@ -1,4 +1,0 @@
-# candle's CUDA kernels are compiled with nvcc for this GPU (RTX 5070 Ti Laptop, compute capability 12.0).
-[env]
-CUDA_ROOT = "/opt/cuda"
-CUDA_COMPUTE_CAP = "120"

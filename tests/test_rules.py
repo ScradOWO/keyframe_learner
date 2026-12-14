@@ -46,6 +46,7 @@ def ncm_folds(X, y, Xv, yv, folds=4, seed=0):
 
 class Rules(unittest.TestCase):
     def test_raw_share_rule_matches_the_old_threshold(self):
+        """Compare raw score calibration with the original acceptance rule."""
         S, y = scores(50, [1, 1, 1])
         fr = R.choose("raw:s95", {"S": S}, y, [0, 1, 2], [])
         tau, scale = detect.choose_threshold(S.max(1), 0.95)
@@ -55,6 +56,7 @@ class Rules(unittest.TestCase):
         np.testing.assert_array_equal(lab, S.argmax(1))
 
     def test_detections_from_margins_match_the_old_ones(self):
+        """Verify equivalent detections from score margins."""
         S, _ = scores(30, [1, 2])
         ids = np.repeat(np.arange(6), 10).astype(str)
         boxes = np.random.default_rng(1).random((60, 4)).astype(np.float32) * 100
@@ -66,6 +68,7 @@ class Rules(unittest.TestCase):
                 np.testing.assert_allclose(x, z)
 
     def test_normalisation_evens_out_classes_on_different_scales(self):
+        """Check normalization across classes with different score scales."""
         S, y = scores(200, [1, 10])
         raw = R.choose("raw:s95", {"S": S}, y, [0, 1], [])
         norm = R.choose("norm:s95", {"S": S}, y, [0, 1], [])
@@ -75,6 +78,7 @@ class Rules(unittest.TestCase):
         self.assertLess(abs(kn[0] - kn[1]), abs(kr[0] - kr[1]))
 
     def test_per_class_cut_keeps_about_the_share_of_every_class(self):
+        """Check the acceptance rate separately for each class."""
         S, y = scores(400, [1, 5, 20], seed=2)
         fr = R.choose("perclass:zero", {"S": S}, y, [0, 1, 2], [])
         _, nv = R.apply(fr, {"S": S}, [0, 1, 2])
@@ -82,6 +86,7 @@ class Rules(unittest.TestCase):
             self.assertGreaterEqual(float((nv[y == c] >= 0).mean()), 0.94)
 
     def test_margin_and_energy_read_only_seen_classes(self):
+        """Check that margin and energy read only seen classes."""
         S, y = scores(20, [1, 1])
         S2 = S.copy()
         S2[:, 50] = 100.0  # a large score in a class the method never learned must change nothing
@@ -91,6 +96,7 @@ class Rules(unittest.TestCase):
             np.testing.assert_allclose(a, b)
 
     def test_heldout_cuts_and_fold_proxy(self):
+        """Use hidden classes to check the calibration cutoff and fold scores."""
         X, y = blobs(list(range(20)), per=20, seed=4)
         Xv, yv = blobs(list(range(20)), per=10, seed=4)
         m = M.NCM()
@@ -104,6 +110,7 @@ class Rules(unittest.TestCase):
             self.assertEqual(fr["tau"], again["tau"], rule)
 
     def test_rule_ids_and_memory_only_rules(self):
+        """Check accepted rule names and memory-specific restrictions."""
         self.assertEqual(len(R.rules_for(R.ALL_RULES, True)), len(R.ALL_RULES))
         self.assertTrue(all(not r.startswith(("gate", "null")) for r in R.rules_for(R.ALL_RULES, False)))
         for bad in ("raw:zero", "perclass:s95", "foo:s95"):
@@ -114,6 +121,7 @@ class Rules(unittest.TestCase):
 @unittest.skipUnless(HAVE_KFMEM, "kfmem not built")
 class MemoryRules(unittest.TestCase):
     def test_gate_and_null_rules_run_on_the_memory(self):
+        """Check that gate and null rules run on the memory."""
         X, y = blobs(list(range(4)), per=60, seed=5)
         Xv, yv = blobs(list(range(4)), per=20, seed=5)
         Xu, _ = blobs([40], per=20, seed=9, sep=20.0)  # far from every learned class
@@ -133,6 +141,7 @@ class MemoryRules(unittest.TestCase):
             self.assertGreater(R.extra_floats("gate:s95", 4, m.info["keyframes"]), 0)
 
     def test_gate_without_a_dropped_part_uses_the_in_space_z(self):
+        """Use only the in-space z-score when no dimensions were discarded."""
         X, y = blobs(list(range(4)), per=60, seed=5)
         Xv, yv = blobs(list(range(4)), per=20, seed=6)
         with tempfile.TemporaryDirectory() as tmp:

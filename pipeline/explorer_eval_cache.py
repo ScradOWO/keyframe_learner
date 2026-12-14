@@ -46,6 +46,7 @@ def pack():
                 out.writestr(base + ".rows.tsv", b"".join(rows))
                 out.writestr(base + ".done", json.dumps(marker))
             print(queue, count, "shards")
+        # Keep the annotations and split metadata needed by the ORE wrapper.
         index = SOURCE / "data/index"
         for pattern in ("images.jsonl", "index_summary.json", "eval/Annotations/*.xml",
                         "eval/ImageSets/Main/*.txt", "queues/q*.txt"):

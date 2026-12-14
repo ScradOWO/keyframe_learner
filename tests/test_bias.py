@@ -20,6 +20,7 @@ from test_baselines import HAVE_KFMEM, blobs  # noqa: E402
 
 class Offsets(unittest.TestCase):
     def test_offsets_undo_a_class_that_wins_too_often(self):
+        """Check that offsets undo a class that wins too often."""
         rng = np.random.default_rng(0)
         y = np.repeat([0, 1, 2], 300)
         S = np.full((len(y), M.N_CLASSES), M.NEG, np.float32)
@@ -35,6 +36,7 @@ class Offsets(unittest.TestCase):
         self.assertTrue((b[3:] == 0).all())
 
     def test_offsets_stay_bounded_when_a_class_never_wins_or_has_few_rows(self):
+        """Check that offsets stay bounded when a class never wins or has few rows."""
         rng = np.random.default_rng(1)
         y = np.concatenate([np.repeat([0, 1, 2], 200), [3] * 3])
         S = np.full((len(y), M.N_CLASSES), M.NEG, np.float32)
@@ -51,6 +53,7 @@ class Offsets(unittest.TestCase):
 @unittest.skipUnless(HAVE_KFMEM, "kfmem not built")
 class MemoryBias(unittest.TestCase):
     def test_memory_with_offsets(self):
+        """Verify that applying learned offsets changes the intended class scores."""
         X1, y1 = blobs(list(range(0, 5)), per=60, seed=6)
         X2, y2 = blobs(list(range(20, 25)), per=60, seed=7)
         space = KF.fit_object_space(np.concatenate([X1, X2]), 16)
@@ -69,6 +72,7 @@ class MemoryBias(unittest.TestCase):
             self.assertEqual(B.count_bytes(biased.parts()) - B.count_bytes(plain.parts()), 10 * B.FLOAT_BYTES)
 
     def test_calibration_offsets_are_set_in_tune_only(self):
+        """Fit offsets on the calibration set during tuning only."""
         A1, b1 = blobs(list(range(0, 5)), per=80, seed=6)
         A2, b2 = blobs(list(range(20, 25)), per=80, seed=7)
         fit = np.arange(len(b1)) % 80 < 60  # per class: 60 rows to learn, 20 held back as calibration boxes
@@ -98,6 +102,7 @@ class MemoryBias(unittest.TestCase):
             KF.KeyframeMemory(space, tmp, bias="other")
 
     def test_threshold_rules_see_the_offsets(self):
+        """Check that threshold rules see the offsets."""
         A, b = blobs(list(range(0, 4)), per=80, seed=6)
         fit = np.arange(len(b)) % 80 < 60
         space = KF.fit_object_space(A[fit], 16)

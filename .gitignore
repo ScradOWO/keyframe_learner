@@ -1,23 +1,21 @@
-/target
-/agent/target
-# Large downloaded data; re-fetch with scripts/fetch_fonts.py and the dataset URLs in README.md.
-/datasets
-/fonts
-/arc/target
-/.claude
-/.venv
-__pycache__/
-# Open-world detection study (was owod/.gitignore). Data, masks, features and results are never committed (see CLAUDE.md).
-/results/
+# Atharva Keskar, Romit Basak, Darshan Kedari · 2026-12-14 · CS 7170 Advanced Perception
+/.venv/
+/memory/target/
+/datasets/
 /data/
 /cache/
+/results/
+/weights/
 /handoff/
+__pycache__/
+*.pyc
 *.f16
 *.f32
+*.safetensors
+*.kfd
+*.kfm
 *.npz
-/memory/target/
+!demo/reference/kf/main/state[1-4].kfm
+!demo/reference/kf/object_space.npz
+!demo/reference/objectness.npz
 .DS_Store
-# Local presentation embeds an annotated example from COCO.
-/output/slides/keyframe.pptx
-# Atlas exports contain thumbnails of training images.
-/docs/atlas/memory.json

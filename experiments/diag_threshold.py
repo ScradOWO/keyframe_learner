@@ -76,6 +76,7 @@ def shares(S, y, tau, n_groups):
 
 
 def main():
+    """Compare novelty scores for known, unknown and background proposals."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--kf-run", required=True)
     ap.add_argument("--base-run", required=True)

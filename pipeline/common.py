@@ -11,10 +11,10 @@ from `eval/ore_ref/pascal_voc.py`, which is the ORE repository file at the commi
 import os
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Paths. KF_ROOT is the data root: /scratch/basak.r/keyframe on Explorer, any local folder elsewhere.
+# Keep the data root local unless the caller supplies an existing cache.
 # ---------------------------------------------------------------------------------------------------------------------
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KF_ROOT = os.environ.get("KF_ROOT", "/scratch/basak.r/keyframe")
+KF_ROOT = os.environ.get("KF_ROOT", os.path.join(REPO, "datasets", "ore_explorer"))
 RAW = os.path.join(KF_ROOT, "data", "raw")          # extracted datasets
 INDEX = os.path.join(KF_ROOT, "data", "index")      # images.jsonl, queues, VOC-style eval annotations
 CACHE = os.path.join(KF_ROOT, "cache")              # per-queue shard caches (docs/cache_format.md)
@@ -26,6 +26,8 @@ SPLITS = os.path.join(REPO, "eval", "splits", "ore_m_owodb")
 # ---------------------------------------------------------------------------------------------------------------------
 SAM_MODEL = "facebook/sam-vit-base"
 DINO_MODEL = "facebook/dinov2-base"
+REVISIONS = {SAM_MODEL: "70c1a07f894ebb5b307fd9eaaee97b9dfc16068f",
+             DINO_MODEL: "f9e44c814b77203eaa57a6bdbbd535f21ede1415"}
 FEAT_DIM = 768
 CROP_SIDE = 224
 CROP_CONTEXT = 0.1

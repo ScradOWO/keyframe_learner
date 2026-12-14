@@ -15,6 +15,7 @@ import extract as X
 
 class CacheWriter(unittest.TestCase):
     def test_shard_roundtrip_and_done_last(self):
+        """Check that a completed shard can be read back in row order."""
         with tempfile.TemporaryDirectory() as d:
             F = np.random.randn(3, 768).astype(np.float16)
             rows = [["a", "P", -1, 0, 1, 2, 30, 40, 0.9, 500, 0], ["a", "G", 14, 0, 1.0, 2.0, 30.0, 40.0, -1, -1, -1],
@@ -31,6 +32,7 @@ class CacheWriter(unittest.TestCase):
             self.assertEqual(lines[1].split("\t")[:3], ["a", "G", "14"])
 
     def test_rejects_nonfinite_and_mismatched(self):
+        """Reject nonfinite features and inconsistent row counts."""
         with tempfile.TemporaryDirectory() as d:
             F = np.zeros((1, 768), np.float16)
             F[0, 0] = np.inf
@@ -41,12 +43,14 @@ class CacheWriter(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(d, "0.done")))
 
     def test_crop_shape_and_context(self):
+        """Check crop dimensions and padding around the box."""
         img = Image.fromarray(np.full((100, 200, 3), 128, np.uint8))
         c = X.crop_u8(img, (50, 20, 150, 80))
         self.assertEqual(c.shape, (224, 224, 3))
         self.assertEqual(c.dtype, np.uint8)
 
     def test_config_pin_refuses_mixing(self):
+        """Prevent appending incompatible shards to an existing queue."""
         with tempfile.TemporaryDirectory() as d:
             X.check_config(d, 50)
             X.check_config(d, 50)  # same settings: fine

@@ -2,8 +2,7 @@
 
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-29. CS 7170 Advanced Perception.
 
-The memory is a Rust crate in `memory/` (binary `kfmem`). It was adapted from `src/manifold.rs` at the repository root, which
-stays unchanged as the reference. Python reaches it through `baselines/keyframe.py`, so it is run, thresholded and scored
+The memory is a Rust crate in `memory/` (binary `kfmem`). It was adapted from `src/manifold.rs` on the earlier memory-study branch. Python reaches it through `baselines/keyframe.py`, so it is run, thresholded and scored
 exactly like the baselines (`docs/baselines.md`).
 
 ## What it stores
@@ -68,12 +67,12 @@ labels of future classes. Rows record accuracy on those boxes before and after t
 (`kf_cal_old_acc_before` and the like). The run names carry `_calbias`. `--kf-bias` with no value still means `pseudo`.
 
 The offsets are added to the scores every threshold rule reads (`--rules`), so `--kf-bias cal` can be combined with
-any rule. That combination has not been run yet.
+any rule. The archived sweeps list the combinations that were evaluated.
 
 ## The description-length test
 
-Costs are in bits. q is the number of bits charged per stored number. It is 16, what an f16 really costs, so description
-length matches actual storage.
+Costs are in bits. q is the number of bits charged per stored number. The reference charges 16 bits per value. The exploratory setting charges 4 bits to test how the cost affects growth.
+Neither setting changes the float32 checkpoint format.
 
 - A keyframe's own parameters cost `q * (K + r*K + r + 1)`.
 - A member x of keyframe k costs `bits_k(x) - log2(n_k / n_c) + q*r`. That is its PPCA code length, the bits to say which
@@ -98,7 +97,7 @@ unknown head. A proposal whose best score falls below the unknown threshold is r
 
 ## Tests (`cargo test --release` in `memory/`)
 
-These cover the CLAUDE.md invariants:
+The tests cover these invariants:
 - frozen keyframes are byte-identical after a later task and sleep, even when that task brings more data of an old class
 - scores are bit-identical with and without the deltas
 - every keyframe after a class's first has a logged `dL < 0`, and a pool that the existing keyframes already explain is
@@ -111,11 +110,4 @@ the dropped length, the memory classifies separable data, and a task with a late
 
 ## Running it
 
-```
-cd memory && cargo build --release        # or sbatch scripts/slurm/memory_build.sbatch on Explorer
-sbatch --account=cs7170.202710 scripts/slurm/baselines.sbatch --methods keyframe --kf-K 64 --kf-r 16 --kf-growth dl \
-    --objectness geom --obj-keep 1.0 --obj-alpha 0,0.25,0.5,0.75,1 --tasks 4 --name kf_full
-```
-
-Each run keeps the memory's states, one per task (`kf/main/state<t>.kfm` and `deltas<t>.kfd`), and the object space
-(`kf/object_space.npz`) in its results folder. File formats: `docs/cache_format.md`.
+See the [quick start](../README.md) for a CPU example and the [full study instructions](reproduce.md) for training.

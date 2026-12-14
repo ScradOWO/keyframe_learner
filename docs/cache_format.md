@@ -1,9 +1,10 @@
 # Cache format
 
-One cache, written by Python (`pipeline/extract.py`) and read by Python and Rust. Every method reads the same files.
-Raw little-endian binaries and tab-separated text only, so Rust needs no extra crates to read it.
+Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · December 14, 2026
 
-For the [local pilot](local_study.md), point `KF_ROOT` at `datasets/ore_pilot`. Its ground-truth rows cover the selected training and calibration images. Proposal rows and mask records exist only for images with aligned legacy SAM output. Use this cache for the fixed ranking comparison. A calibration proposal sweep needs broader coverage.
+Python writes and reads the same shared cache for all methods. The memory adapter converts the appropriate rows into little-endian TSK1 and QRY1 files for the Rust binary.
+
+For the [earlier pilot](results/pilots/), point `KF_ROOT` at `datasets/ore_pilot`. Its ground-truth rows cover the selected training and calibration images. Proposal rows and mask records exist only for images with aligned legacy SAM output. Use this cache for the fixed ranking comparison. A calibration proposal sweep needs broader coverage.
 
 ## Layout
 

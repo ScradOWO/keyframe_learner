@@ -146,6 +146,7 @@ def replay_limits(path, tasks):
 
 
 def main():
+    """Learn each task, calibrate on known boxes and evaluate the shared test proposals."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--methods", default=",".join(ALL_METHODS))
     ap.add_argument("--tasks", type=int, default=4, help="run tasks 1..N")

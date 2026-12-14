@@ -79,6 +79,7 @@ def extract_batches(worker: int = -1, deadline: int = 0):
         work = work[worker::10]
     else:
         raise ValueError("Invalid worker or expired time allowance")
+    # Resume at complete batch boundaries.
     work = [b for b in work if not part(b).exists()]
     total = sum(map(len, work))
     if not total:
@@ -103,6 +104,7 @@ def extract_batches(worker: int = -1, deadline: int = 0):
             dino_time += timing
             if worker == -1 and count % 5 == 0:
                 print(f"Sample {count}/{total} | {(time.monotonic()-ready)/count:.2f} s/image")
+        # Publish only an atomic, complete archive to the shared volume.
         path = checkpoint(folder, [key for key, _ in batch])
         dest = part(batch)
         assert path.name == dest.name
@@ -215,6 +217,7 @@ def run_one(name, seed, commit, sha256=None):
         unpack_explorer(sha256)
     else:
         unpack_cache()
+    # Match the paths expected by the local study runner.
     python = workdir / ".venv/bin/python"
     if not python.exists():
         python.parent.mkdir(parents=True, exist_ok=True)
@@ -230,6 +233,7 @@ def run_one(name, seed, commit, sha256=None):
     subprocess.run(["bash", "experiments/local_study.sh", name, str(seed), mode],
                    cwd=workdir, check=True, env=dict(os.environ, KF_GIT_COMMIT=commit,
                                                     KF_MEM_BIN=str(binary), KFMEM_THREADS="6" if sha256 else "4"))
+    # Do not reuse an archive if the evaluator stopped early.
     folder, = runs.glob(f"*_{name}_s{seed}")
     if "done in " not in (folder / "run.log").read_text():
         raise RuntimeError(f"Incomplete run in {folder}")

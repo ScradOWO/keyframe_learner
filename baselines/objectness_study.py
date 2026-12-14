@@ -36,6 +36,7 @@ KEEPS = (0.95, 0.9, 0.8)
 
 
 def main():
+    """Compare proposal ranking features against the available object labels."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--train-shards", type=int, default=60, help="task-1 training shards used to fit the scorers")
     ap.add_argument("--name", default="objectness_study")

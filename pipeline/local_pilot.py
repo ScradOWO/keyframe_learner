@@ -116,6 +116,7 @@ def build(device):
     ann.mkdir(parents=True, exist_ok=True)
     info, gt = index.load_coco({i for i in roles if C.image_source(i) == "coco"})
     C.RAW = str(ROOT / "voc")
+    # Resolve each image once and keep its split role in the index.
     queues = {q: [] for q in ("q2_t1", "q1_val", "q0_test", "q3_coco")}
     with (out / "images.jsonl").open("w") as f:
         for i, r in sorted(roles.items()):
@@ -135,6 +136,7 @@ def build(device):
             print(json.dumps(rec), file=f)
             queues[q].append((rec, boxes))
     print("images", {k:len(v) for k,v in queues.items()}, flush=True)
+    # Reuse cached proposals and encode the additional labeled crops.
     model = AutoModel.from_pretrained(C.DINO_MODEL, local_files_only=True, dtype=torch.float16).to(device).eval()
     for q, records in queues.items():
         path = PILOT / "cache" / q

@@ -46,6 +46,7 @@ def box(x1, y1, x2, y2):
 
 class ToyEval(unittest.TestCase):
     def setUp(self):
+        """Create an isolated temporary directory for the test fixtures."""
         self.tmp = tempfile.TemporaryDirectory()
         self.d = self.tmp.name
         # Task 1 knows the 20 VOC classes. "cup" (class 79, task 4) is unknown at task 1.
@@ -57,9 +58,11 @@ class ToyEval(unittest.TestCase):
         self.ann, self.lst = toy_set(self.d, self.imgs)
 
     def tearDown(self):
+        """Release the temporary fixtures after each test."""
         self.tmp.cleanup()
 
     def dets(self, rows):
+        """Group box, score and class arrays by image for the evaluator."""
         out = {}
         for iid, b, s, c in rows:
             bs, ss, cs = out.setdefault(iid, ([], [], []))
@@ -67,6 +70,7 @@ class ToyEval(unittest.TestCase):
         return out
 
     def test_perfect_known_and_unknown(self):
+        """Check exact detections of both known and unknown instances."""
         rows = [("a", box(11, 11, 60, 90), 0.9, C.CLASS_INDEX["person"]), ("b", box(20, 20, 80, 80), 0.9, C.CLASS_INDEX["cat"]),
                 ("c", box(100, 100, 180, 180), 0.9, C.CLASS_INDEX["dog"]),
                 ("a", box(101, 101, 150, 150), 0.8, C.UNKNOWN), ("c", box(30, 30, 90, 90), 0.8, C.UNKNOWN)]
@@ -77,17 +81,20 @@ class ToyEval(unittest.TestCase):
 
     def test_unknown_called_known_counts_as_ose(self):
         # the unknown cup in image c is labelled "dog" with a box that overlaps it: one unknown detected as known
+        """Count an unknown object labeled as known as an open-set error."""
         rows = [("c", box(30, 30, 90, 90), 0.9, C.CLASS_INDEX["dog"])]
         r = E.evaluate_owod(self.dets(rows), 0, self.ann, self.lst)
         self.assertEqual(r["a_ose"], 1)
         self.assertAlmostEqual(r["u_recall"], 0.0)
 
     def test_no_detections(self):
+        """Exercise the evaluator with empty predictions."""
         r = E.evaluate_owod({}, 0, self.ann, self.lst)
         self.assertEqual(r["known_map50"], 0.0)
         self.assertEqual(r["u_recall"], 0.0)
 
     def test_matches_official_log(self):
+        """Compare wrapper results with values logged by the reference evaluator."""
         rows = [("a", box(11, 11, 60, 90), 0.9, C.CLASS_INDEX["person"]), ("b", box(20, 20, 80, 80), 0.7, C.CLASS_INDEX["dog"]),
                 ("c", box(30, 30, 90, 90), 0.8, C.UNKNOWN)]
         log = logging.getLogger("toy_log")
@@ -95,6 +102,7 @@ class ToyEval(unittest.TestCase):
 
         class H(logging.Handler):
             def emit(self, rec):
+                """Capture the original evaluator log for comparison with wrapper metrics."""
                 lines.append(rec.getMessage())
 
         log.addHandler(H())
@@ -109,6 +117,7 @@ class ToyEval(unittest.TestCase):
 
     def test_ap_matches_independent_voc_ap(self):
         # 5 detections of "person" on image a (one true box); AP from the area under the monotone PR envelope.
+        """Compare AP to an independently calculated VOC precision envelope."""
         gt = (11, 11, 60, 90)
         good, bad = box(*gt), [0, 150, 30, 190]
         order = [(0.9, bad), (0.8, good), (0.7, bad), (0.6, bad)]
@@ -118,6 +127,7 @@ class ToyEval(unittest.TestCase):
         self.assertAlmostEqual(r["per_class_ap50"]["person"], 50.0, places=4)
 
     def test_dedupe_changes_only_positives_count(self):
+        """Check how duplicate list entries affect the positive count."""
         dup = os.path.join(self.d, "dup.txt")
         with open(dup, "w") as f:
             f.write("a\na\nb\nc\n")

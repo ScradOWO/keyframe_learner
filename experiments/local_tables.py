@@ -57,6 +57,7 @@ def aggregate(runs, design=DESIGN):
     """Validate paired splits and average only within the same method, rule, task and alpha."""
     groups = defaultdict(list)
     manifest, split, budgets = [], None, {}
+    # Match the task, seed and training split before averaging any runs.
     for name, seeds in design.items():
         for seed in range(seeds):
             path = latest(runs, name, seed)
@@ -100,6 +101,7 @@ def aggregate(runs, design=DESIGN):
                          unknown_per_image=r["unknown_detections"]/r["eval_images"])
                 key = (name, method, rule, alpha, t)
                 groups[key].append(r)
+    # Compute sample deviations within each ranking and threshold setting.
     table = []
     for (name, method, rule, alpha, t), rows in groups.items():
         if sorted(r["seed"] for r in rows) != list(range(design[name])):
@@ -142,6 +144,7 @@ def main():
         raise ValueError("unexpected number of result cells")
     out = a.runs / "tables"
     out.mkdir(exist_ok=True)
+    # Preserve repeated test IDs exactly as listed by ORE.
     published = (Path(C.SPLITS) / "all_task_test.txt").read_text().split()
     ids = (a.runs / manifest[0]["run"] / "eval_images.txt").read_text().split()
     set_ids = set(ids)
@@ -163,6 +166,7 @@ def main():
             if r["task"] == 4 and r["alpha"] == .5:
                 print(f"{r['method']:<30} {r['known_map50']:8.2f} {r['total_bytes']/1e6:8.3f} {r['loss']:9.2f}")
         return
+    # Only the local pilot bundles the independent class-cost study.
     run = latest(a.runs, "add_cost", 0)
     if not run:
         raise ValueError("missing seed-zero class cost run")

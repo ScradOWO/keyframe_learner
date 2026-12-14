@@ -94,6 +94,7 @@ def write_coco_xml(path, image_id, w, h, gt):
 
 
 def main():
+    """Resolve the published lists into image records, evaluation XML and disjoint queues."""
     os.makedirs(os.path.join(C.INDEX, "queues"), exist_ok=True)
     ann_dir = os.path.join(C.INDEX, "eval", "Annotations")
     sets_dir = os.path.join(C.INDEX, "eval", "ImageSets", "Main")
@@ -152,6 +153,7 @@ def main():
 
     # Queues: priority test > val > VOC train > COCO train; each unique image appears once.
     def queue(r):
+        """Prioritize test and calibration images before assigning training queues."""
         if "test" in r["roles"]:
             return "q0_test"
         if "val" in r["roles"]:

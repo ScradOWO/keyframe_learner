@@ -2,7 +2,7 @@
 //!
 //! Authors: Atharva Keskar, Romit Basak, Darshan Kedari. Date: 2026-11-29. CS 7170 Advanced Perception.
 //!
-//! Adapted from Atharva's `src/manifold.rs` at the repository root, which stays unchanged as the reference. The pieces kept from
+//! Adapted from Atharva's earlier Keyframe Learner (`src/manifold.rs` on the memory-study branch). The pieces kept from
 //! it are the keyframe (`Kf`: anchor plus up to r principal directions, scored by its probabilistic-PCA code length), the
 //! fit with Ledoit-Wolf-style shrinkage, and sleep (fold small keyframes, split and merge while total bits drop, compress
 //! members to r coefficients, freeze). What changed for this project (see docs/memory.md):
@@ -32,6 +32,7 @@ const LN2: f32 = std::f32::consts::LN_2;
 pub struct Rng(pub u64);
 
 impl Rng {
+    /// Seed the repeatable random stream used during fitting.
     pub fn new(seed: u64) -> Self {
         Rng(seed)
     }
@@ -76,6 +77,7 @@ impl Growth {
             _ => None,
         }
     }
+    /// Validate the growth mode stored in a checkpoint.
     fn from_u32(v: u32) -> io::Result<Growth> {
         match v {
             0 => Ok(Growth::Dl),
@@ -84,6 +86,7 @@ impl Growth {
             _ => Err(bad("unknown growth mode in state file")),
         }
     }
+    /// Return the command-line spelling of this growth mode.
     pub fn name(self) -> &'static str {
         match self {
             Growth::Dl => "dl",
@@ -106,6 +109,7 @@ pub struct Cfg {
 }
 
 impl Default for Cfg {
+    /// Supply the library defaults before experiment overrides.
     fn default() -> Self {
         Cfg { k: 64, r: 16, z: 3.0, q: 16.0, shrink: 300.0, growth: Growth::Dl, pool: 40 }
     }
@@ -208,6 +212,7 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     acc.iter().sum::<f32>() + tail
 }
 
+/// Compute squared Euclidean distance between two feature vectors.
 fn d2(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
 }
@@ -885,18 +890,22 @@ pub fn parse_queries(bytes: &[u8]) -> io::Result<(usize, Vec<f32>)> {
     Ok((k, rows))
 }
 
+/// Report a malformed binary input as an I/O error.
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
+/// Append a little-endian field or class identifier.
 fn put_u32(b: &mut Vec<u8>, v: u32) {
     b.extend(v.to_le_bytes());
 }
 
+/// Append a little-endian count or random state.
 fn put_u64(b: &mut Vec<u8>, v: u64) {
     b.extend(v.to_le_bytes());
 }
 
+/// Serialize model parameters as little-endian floats.
 fn put_f32s(b: &mut Vec<u8>, v: &[f32]) {
     for x in v {
         b.extend(x.to_le_bytes());
@@ -910,6 +919,7 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// Advance the cursor only when the requested bytes are available.
     fn take(&mut self, n: usize) -> io::Result<&[u8]> {
         if self.pos + n > self.b.len() {
             return Err(bad("file ends early"));
@@ -918,15 +928,19 @@ impl Reader<'_> {
         self.pos += n;
         Ok(s)
     }
+    /// Read a 32-bit unsigned field.
     fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
+    /// Read a 64-bit unsigned field.
     fn u64(&mut self) -> io::Result<u64> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
+    /// Read a single floating-point parameter.
     fn f32(&mut self) -> io::Result<f32> {
         Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
+    /// Read a vector with the specified number of parameters.
     fn f32s(&mut self, n: usize) -> io::Result<Vec<f32>> {
         Ok(self.take(4 * n)?.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
     }

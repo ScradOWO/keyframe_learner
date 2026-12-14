@@ -199,6 +199,7 @@ class KeyframeMemory(M.Learner):
         return p.stdout
 
     def learn(self, task, X, y):
+        """Pass the labeled task to Rust and record the post-sleep state."""
         y = np.asarray(y)
         self._register(y)
         n = len(self.steps)
@@ -312,6 +313,7 @@ class KeyframeMemory(M.Learner):
         np.save(os.path.join(self.workdir, f"offsets{n}.npy"), self.offsets)
 
     def scores(self, X):
+        """Score seen classes by negative code length and apply any calibrated offsets."""
         if self.state is None:
             return np.full((len(X), M.N_CLASSES), M.NEG, np.float32)
         S = self._raw_scores(project(X, self.space))
@@ -330,6 +332,7 @@ class KeyframeMemory(M.Learner):
 
     def _basis_floats(self):
         # an identity space stores only its mean
+        """Count the stored projection and mean, omitting the implicit identity basis."""
         return self.space["mean"].size + (0 if self.space.get("identity") else self.space["basis"].size)
 
     def checkpoint_bytes(self, rule):

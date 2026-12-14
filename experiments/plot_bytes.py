@@ -111,6 +111,7 @@ def unclash(fig, ax, notes):
 
 
 def main():
+    """Plot known detection AP against the storage cost of each method."""
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
     ap.add_argument("--scorer", default="geom+feat", choices=tuple(TAG))
