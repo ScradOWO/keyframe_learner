@@ -2,6 +2,8 @@
 
 **Atharva Keskar, Romit Basak, Darshan Kedari** · CS 7170 Advanced Perception · December 14, 2026
 
+See the [real image gallery](../detections/README.md) for side-by-side detections from the saved checkpoints.
+
 ## 1. When can the detector name an object?
 
 ![A potted plant, backpack, apple and laptop become known in tasks 1, 2, 3 and 4 respectively.](class-order.svg)

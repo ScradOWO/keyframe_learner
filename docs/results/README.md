@@ -4,6 +4,8 @@ Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · De
 
 The full study uses the same 9,119 test images at all four tasks. Each task adds 20 known classes. The common setting uses the geometry and feature ranker, α = 0.5, all proposals and 95% known acceptance on calibration boxes. See the [protocol](../eval_protocol.md) for duplicate IDs, split overlap and evaluation details.
 
+See [eight annotated test images](../detections/README.md) for examples of recognition, unknown predictions and errors across tasks.
+
 ## Detection and retention
 
 Each task column shows known mAP50. Loss compares the same first 20 classes after tasks 1 and 4. Memory counts the state needed at inference in decimal MB. A small loss can accompany low initial AP, so the retained original-class AP appears alongside it.
