@@ -1,8 +1,17 @@
 # Open-World Keyframe Detection
 
-**Atharva Keskar, Romit Basak, Darshan Kedari** · CS 7170 Advanced Perception · Northeastern University · December 14, 2026<br>
-**Development OS** CachyOS Linux (x86-64). Evaluation also ran on Linux on Explorer and Modal.<br>
-**Time travel days requested** 0. The final deadline is fixed.
+**CS 7170 Advanced Perception** · Northeastern University · Fall 2026
+
+| Final project | Details |
+|---|---|
+| Team members | Atharva Keskar, Romit Basak, Darshan Kedari |
+| Date | December 15, 2026 |
+| Operating system | CachyOS Linux (x86-64). We also ran evaluations on Linux on Explorer and Modal. |
+| Time travel days | 0 requested. The final project has a fixed deadline. |
+
+[Compile and test](#compile-and-test) · [Run the detector](#run-detection-on-a-photo) · [Results](docs/results/README.md) · [PowerPoint](presentation/Open-World-Keyframe-Detection.pptx) · [Speaker notes](presentation/Speaker-notes.md)
+
+## Project overview
 
 Can a detector recognize familiar objects, flag unfamiliar ones and learn new classes without retaining every past example? We tested this on 80 classes introduced in four M-OWODB tasks. SAM proposes boxes. Frozen DINOv2 encodes each image crop as 768 numbers. A Rust learner represents each class with one or more local groups called keyframes. Each stores a center, directions of variation and a measure of spread.
 
@@ -12,34 +21,62 @@ The cheapest encoding wins. If even that encoding costs too much, the crop is un
 
 The model keeps the dog label and corrects its mistake on the Frisbee. The numbers are ranking scores. See [eight test images with predictions and photo credits](docs/detections/README.md) or explore [how the memory works](docs/figures/README.md).
 
-## Try it without the datasets
+## Compile and test
 
 Open [the interactive demo](docs/memory_demo.html) in a browser after downloading the project. Move the query, try **Empty gap**, then select **Close call** and switch tasks. The 2D examples illustrate nearest neighbor, class means and keyframes with synthetic inputs.
 
-Run these commands from the repository root. The first command checks the archived results with Python 3.12 alone. The Rust crate uses the standard library and builds offline. We tested Rust 1.99.1.
+Run the commands below from the repository root in Bash or fish. We tested Python 3.12.15 and Rust 1.99.1 with Cargo. Both Rust programs build offline with the standard library. The checks below need no GPU, model downloads or training data.
+
+### Compile both Rust programs
+
+```bash
+cargo build --manifest-path memory/Cargo.toml --release --locked --offline
+cargo build --manifest-path local_coco/Cargo.toml --release --locked --offline
+```
+
+The build produces `memory/target/release/kfmem` for detection and `local_coco/target/release/coco-inc` for the separate COCO crop study.
+
+### Check the submitted results and run the memory
 
 ```bash
 python3 -m unittest discover -s tests -p test_submission.py
-cargo build --manifest-path memory/Cargo.toml --release --locked --offline
 cargo test --manifest-path memory/Cargo.toml --release --locked --offline
+cargo test --manifest-path local_coco/Cargo.toml --release --locked --offline
 memory/target/release/kfmem info --state demo/reference/kf/main/state4.kfm
 ```
 
-The last command reads the included task 4 reference checkpoint. It should report 137 keyframes, K=256 and a maximum of 16 directions per keyframe.
+The Python check verifies the archived results and checkpoints using only the standard library. The final command reads the supplied Task 4 memory. Expect 137 keyframes, 256 dimensions and up to 16 directions per keyframe.
 
-## Run detection on a photo
+### Install Python dependencies and run all tests
 
-Use a Linux environment with Python 3.12, venv, pip and the Rust build above. The following commands work in Bash and fish. The first setup needs internet access to install packages and download the two public model snapshots. A CPU works for the demo. For an NVIDIA GPU, install a compatible PyTorch build and use `--device cuda`.
+Use Python 3.12 with `venv` and `pip`. Package installation requires internet access. Matplotlib enables the optional chart test.
 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install matplotlib
 .venv/bin/python -m unittest discover -s tests
+```
+
+## Run detection on a photo
+
+After the build and Python setup above, download the pretrained SAM and DINOv2 weights once. The [four trained keyframe checkpoints](demo/reference/README.md) are included. You can run this example on a CPU without the COCO or VOC datasets.
+
+```bash
 .venv/bin/python pipeline/download_weights.py
 .venv/bin/python scripts/keyframe_demo.py demo/reference /path/to/photo.jpg results/photo --device cpu --top 3
 ```
 
-Replace the image path with a local RGB photo. Choose a fresh output directory on each run. The program writes annotated images `task1.jpg` through `task4.jpg` and matching JSON files with every post-NMS detection, confidence and box. It scores the same proposals at each stage. The [reference model](demo/reference/README.md) contains learned parameters for inference. Training images, cached crop features, masks and member deltas stay out of the submission.
+Replace `/path/to/photo.jpg` with a local RGB image. Use a new output directory for each run. For an NVIDIA GPU with a CUDA-enabled PyTorch build, replace `--device cpu` with `--device cuda`.
+
+Open `results/photo/task1.jpg` through `task4.jpg` to compare the three highest-ranked detections after each task. The matching JSON files contain all detections after duplicate suppression, including labels, ranking scores and box coordinates.
+
+### Reproduce the experiments
+
+- [Full detection benchmark](docs/reproduce.md) covers the VOC and COCO data layout, feature extraction, training, evaluation and ablations.
+- [COCO crop study](docs/results/coco/README.md#reproduce-the-study) explains how to run label noise, screening and cluster promotion with the separate crop cache.
+
+The training images, masks and feature caches are external to the submission.
 
 ## Results on the full benchmark
 
@@ -76,6 +113,7 @@ Memory budgets charge two bytes per float across methods. The actual Rust checkp
 | [baselines](baselines/) | Memory adapter, comparison methods, objectness and detection |
 | [eval](eval/) | ORE reference evaluator, published splits, byte accounting and run metadata |
 | [experiments](experiments/) | Local runs, optional cloud jobs, ablations and tables |
+| [scripts](scripts/) | Run the photo demo, prepare noisy labels and evaluate the COCO crop studies |
 | [tests](tests/) | Data isolation, scoring, calibration, evaluator and submission checks |
 
 [Memory design](docs/memory.md) · [Baseline methods](docs/baselines.md) · [Cache format](docs/cache_format.md) · [Evaluation protocol](docs/eval_protocol.md)
