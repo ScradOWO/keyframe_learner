@@ -75,22 +75,30 @@ report("keyframe memory", MB(kf_floats), S)
 S = []
 for t in range(len(TASKS)):
     mu = torch.zeros(NCLS, D, device=DEV)
+    empty = [c for c in seen_after[t] if not (ytr == c).any()]  # a class nobody labelled (promotion runs) has no mean and is never predicted
     for c in seen_after[t]:
-        mu[c] = Xtr[ytr == c].mean(0)
-    S.append(-torch.cdist(Xte, mu) ** 2)
+        if c not in empty:
+            mu[c] = Xtr[ytr == c].mean(0)
+    sc = -torch.cdist(Xte, mu) ** 2
+    sc[:, empty] = -float("inf")
+    S.append(sc)
 report("NCM (class means)", MB(NCLS * D), S)
 
 # SLDA: class means + one shared covariance, streaming-exact (= computed from all data seen so far)
 def slda(X, y, seen, eps):
     mu = torch.zeros(NCLS, D, device=DEV, dtype=torch.float64)
     Z = torch.zeros(D, D, device=DEV, dtype=torch.float64); n = 0
+    empty = [c for c in seen if not (y == c).any()]  # a class nobody labelled has no mean and is never predicted
     for c in seen:
+        if c in empty:
+            continue
         x = X[y == c].double(); mu[c] = x.mean(0)
         d = x - mu[c]; Z += d.T @ d; n += len(x)
     Sig = Z / n
     Sig = (1 - eps) * Sig + eps * torch.trace(Sig) / D * torch.eye(D, device=DEV, dtype=torch.float64)
     W = torch.linalg.solve(Sig, mu.T).T  # 81 x D
     bias = -0.5 * (W * mu).sum(1)
+    bias[empty] = -float("inf")
     return lambda Q: (Q.double() @ W.T + bias).float()
 
 def acc81(f):
