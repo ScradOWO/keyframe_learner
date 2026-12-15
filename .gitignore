@@ -19,3 +19,5 @@ __pycache__/
 !demo/reference/kf/object_space.npz
 !demo/reference/objectness.npz
 .DS_Store
+
+/local_coco/target/

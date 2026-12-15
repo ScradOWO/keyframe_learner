@@ -1,0 +1,5 @@
+# Atharva Keskar, Romit Basak, Darshan Kedari · 2026-12-15 · CS 7170 Advanced Perception
+[package]
+name = "coco-inc"
+version = "0.1.0"
+edition = "2024"

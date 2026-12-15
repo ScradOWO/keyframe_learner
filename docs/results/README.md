@@ -6,6 +6,8 @@ The full study uses the same 9,119 test images at all four tasks. Each task adds
 
 See [eight annotated test images](../detections/README.md) for examples of recognition, unknown predictions and errors across tasks.
 
+For the separate COCO crop experiments, see [label noise, screening and cluster promotion](coco/README.md).
+
 ## Detection and retention
 
 Each task column shows known mAP50. Loss compares the same first 20 classes after tasks 1 and 4. Memory counts the state needed at inference in decimal MB. A small loss can accompany low initial AP, so the retained original-class AP appears alongside it.

@@ -62,12 +62,17 @@ Memory budgets charge two bytes per float across methods. The actual Rust checkp
 
 [All results and limitations](docs/results/README.md) · [Comparison CSV](docs/results/comparison.csv) · [Full reproduction instructions](docs/reproduce.md)
 
+## What happens when labels are wrong?
+
+[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. The study notes identify unreliable rows in the original promotion table.
+
 ## Code map
 
 | Directory | Purpose |
 |---|---|
 | [pipeline](pipeline/) | Build the split index, generate SAM proposals and cache DINOv2 features |
 | [memory](memory/) | Rust learner, checkpoint formats, scoring and invariant tests |
+| [local_coco](local_coco/) | Standalone Rust learner for the COCO crop and screening studies |
 | [baselines](baselines/) | Memory adapter, comparison methods, objectness and detection |
 | [eval](eval/) | ORE reference evaluator, published splits, byte accounting and run metadata |
 | [experiments](experiments/) | Local runs, optional cloud jobs, ablations and tables |

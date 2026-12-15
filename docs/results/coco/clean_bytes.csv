@@ -1,0 +1,9 @@
+method,bytes,task1_acc_after_T4,all_seen_acc_after_T4
+NCM,120000,43.4,52.4
+linear fine-tuned,120000,32.8,41.9
+SLDA,720000,63.3,63.9
+replay (same MB),5020000,41.5,49.3
+memory,5160000,73.9,65.8
+replay (+ delta MB),8150000,44.5,51.9
+linear joint (keeps all data),153410000,79.5,68.6
+1-NN,153410000,67.9,60.3
