@@ -7,8 +7,20 @@ Short answers for the 2–3 minutes of questions. Each one is true according to 
 **Why is known-class mAP so low (8.6 against 25 to 32)?**
 The memory labels fixed SAM boxes using frozen DINOv2 features. Joint training on these inputs also reaches only 11.33 mAP50. We would need controlled changes to the boxes and encoder to isolate their effects. [docs/results/README.md]
 
-**What is new compared with mixtures of PPCA, HDDA, streaming LDA or prototype methods?**
-Each keyframe is a probabilistic PCA model, and the class-specific subspaces are related to HDDA. What is new is the combination: one cost in bits gives the label, the unknown decision and the rule for adding keyframes, keyframes are frozen after each stage, there are no gradient updates and no stored examples, and we tested it on the full M-OWODB benchmark. [docs/memory.md]
+**What is new compared with SIMCA, mixtures of PPCA, HDDA, FeCAM or streaming LDA?**
+The parts are known. SIMCA already used class-wise PCA with a residual cutoff for outliers, each keyframe is a probabilistic PCA model, and FeCAM keeps per-class covariances on frozen features. What we add is the combination: one cost in bits gives the label, the unknown decision and the rule for adding keyframes, with keyframes frozen after each stage, evaluated on all four M-OWODB stages with ORE's evaluator. Avoiding gradients and stored examples is not new, since class means and streaming LDA do that too. [docs/memory.md]
+
+**Isn't low forgetting just low plasticity?**
+Partly, yes. On the classes added in stage 4 the memory reaches 2.55 mAP50, below class means (3.67) and streaming LDA (4.47), and over all 60 earlier classes at stage 4 it scores 10.55, level with class means (10.60) and below LDA (12.19). Its edge is on the first 20 classes. [docs/results/comparison.csv]
+
+**You say no gradients, but the objectness ranker is a logistic regression.**
+The memory makes no gradient updates. The objectness ranker is a small class-agnostic logistic regression fitted once on stage 1 proposals, then frozen, and every method uses the same one. [baselines/objectness.py, docs/eval_protocol.md]
+
+**The baselines ran once, with an earlier script. Is the comparison fair?**
+They used the same training shards, test list, cutoff rule and evaluator. Only keyframes and replay have three runs, so we do not claim small mAP gaps. The AP-loss gap against replay (0.78 against 12.23) is far larger than the run-to-run spread we saw (standard deviation at most 0.10 mAP50). [docs/results/README.md]
+
+**Replay with 5 or 20 MB reaches 9.05 or 9.99 mAP50. Doesn't a bigger buffer beat you?**
+On overall mAP50, yes. At 20 MB, about 12 times our budget, replay still loses 2.99 AP on the first 20 classes against our 0.78, and it has to keep stored features. [docs/results/README.md]
 
 **Streaming LDA has higher mAP (10.26) with less memory (1.30 MB). Why not use it?**
 On mAP, it is better. Our memory lost less AP on the first 20 classes (0.78 against 2.52). LDA and the other baselines were run once, so small gaps are uncertain. [docs/results/README.md]
@@ -38,7 +50,7 @@ It accepts 95% of known objects on 3,978 calibration images that are used for ne
 The negative log2-likelihood of the 256 numbers under the keyframe's Gaussian, plus the bits to say which keyframe of the class is used, plus a shared charge for the part the 768-to-256 projection drops. They compare keyframes with each other. They are not a file size. [memory/src/lib.rs]
 
 **Why q=16 and K=256? And what is K=768?**
-q is the bits charged per stored number, and 16 matches the 2-byte storage count. In the seed-0 sweep larger K helped (K=32: 6.14, K=64: 6.80, K=256: 8.58). K=768 also uses q=4 and was run after the main study, so its gain cannot be attributed to either setting. [docs/results/README.md]
+q is the bits charged per stored number, and 16 matches the 2-byte storage count. In the seed-0 sweep (single run, not the 3-run means on the slides) larger K helped (K=32: 6.14, K=64: 6.80, K=256: 8.58). K=768 also uses q=4 and was run after the main study, so its gain cannot be attributed to either setting. [docs/results/README.md]
 
 **Does the description-length growth rule actually help?**
 Only a little in our runs: one keyframe per class reached 8.37 mAP50 against 8.58 with the growth rule (one seed). It does keep the memory small. [docs/results/README.md]
@@ -56,4 +68,4 @@ We did not run a random-review control. The result shows recovery after a simula
 No. It used the earlier memory on COCO crops, with its own class order and a background class, and it measures classification. When background competes, LDA is much better (62.0 against 43.6). [docs/results/coco/README.md, docs/results/coco/promote_local.md]
 
 **What would you do next?**
-Per-class score offsets fitted on calibration boxes are implemented. In one run they raised stage-4 mAP50 from 8.58 to 9.51 and cut the AP lost from 0.73 to 0.20, but that is a single run and is not replicated. [docs/memory.md, docs/results/all_full_runs.csv, runs 20261129-033438 and 20261130-040315]
+Per-class score offsets fitted on calibration boxes are implemented. In one seed-0 run (single run, not the 3-run means on the slides) they raised stage-4 mAP50 from 8.58 to 9.51 and cut the AP lost from 0.73 to 0.20, but that is a single run and is not replicated. [docs/memory.md, docs/results/all_full_runs.csv, runs 20261129-033438 and 20261130-040315]
