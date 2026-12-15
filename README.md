@@ -105,7 +105,7 @@ Memory budgets charge two bytes per float across methods. The actual Rust checkp
 
 ## What happens when labels are wrong?
 
-[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. Rerunning the crop sweeps requires a separate COCO feature cache that is excluded from the submission. The study notes identify unreliable rows in the original promotion table.
+[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. Rerunning the crop sweeps requires a separate COCO feature cache that is excluded from the submission. Naming 80 clusters per task instead of 20 raised all-class accuracy from 59.3% to 62.0% (clean labels: 65.8%). In the [label review study](docs/results/coco/review_local.md), reviewing the 10,000 training crops the memory found most suspicious fixed 3,945 of the wrong labels and recovered most of the loss from 20% label noise. Screening only filters or corrects incoming training crops; frozen keyframes are never edited or removed.
 
 ## Code map
 
