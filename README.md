@@ -9,7 +9,7 @@
 | Operating system | CachyOS Linux (x86-64). We also ran evaluations on Linux on Explorer and Modal. |
 | Time travel days | 0 requested. The final project has a fixed deadline. |
 
-[Compile and test](#compile-and-test) · [Run the detector](#run-detection-on-a-photo) · [Results](docs/results/README.md) · [PowerPoint](presentation/Open-World-Keyframe-Detection.pptx) · [Speaker notes](presentation/Speaker-notes.md)
+[Compile and test](#compile-and-test) · [Run the detector](#run-detection-on-a-photo) · [Results](docs/results/README.md) · [PowerPoint](presentation/Open-World-Keyframe-Detection.pptx)
 
 ## Project overview
 
