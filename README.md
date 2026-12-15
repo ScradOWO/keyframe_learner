@@ -99,7 +99,7 @@ The study uses **389,421 labeled training boxes**, 3,978 calibration images and 
 
 The reference lost fewer AP points than matched replay. The exploratory memory used 98.4% fewer inference bytes than 1-NN. Streaming LDA came within 0.22 mAP50 points while using substantially less storage than the exploratory memory. Single-seed baselines limit the conclusions we can draw from small gaps.
 
-Memory budgets charge two bytes per float across methods. The actual Rust checkpoints use 32-bit floats. The parameter q affects the decision to grow the memory. A [separate INT8 export experiment](docs/results/int8_calibration.csv) measured actual file sizes and label changes on known calibration crops. It reduced the mean K=256 checkpoint from 3.165 MB to 1.404 MB and K=768 from 19.135 MB to 4.838 MB. These files expand to FP32 for scoring. Full-test mAP50 after packing remains unmeasured.
+Memory budgets charge two bytes per float across methods. The actual Rust checkpoints use 32-bit floats. The parameter q controls the cost of adding a keyframe. It does not change checkpoint precision.
 
 [All results and limitations](docs/results/README.md) · [Comparison CSV](docs/results/comparison.csv) · [Full reproduction instructions](docs/reproduce.md)
 

@@ -46,8 +46,8 @@ Only a little in our runs: one keyframe per class reached 8.37 mAP50 against 8.5
 **Is the storage comparison fair?**
 Every method is charged 2 bytes per floating-point value, the projection is included, and SAM and DINOv2 are excluded for all. The saved float32 file is 3.2 MB, and 28 MB with the optional per-crop codes. [docs/results/README.md]
 
-**Why does slide 7 say 1.58 MB while slide 10 shows 3.165 MB and 1.404 MB?**
-The first number is a common budget for comparing methods. The other two are average file sizes before and after packing the K=256 centers and directions. The projection and variances retain full precision. On known calibration crops, 0.57% of top labels changed. Runtime memory and full-test detection AP after export remain unverified. [docs/results/int8_calibration.csv]
+**Would INT8 preserve detection quality?**
+We have no full-test detection result for INT8. The submitted checkpoints use FP32. Slide 7 applies a common two-byte budget to floating-point values for comparison. [eval/bytes.py, docs/results/comparison.csv]
 
 **Would reviewing 10,000 random rows work as well?**
 We did not run a random-review control. The result shows recovery after a simulated reviewer corrected the selected labels and we rebuilt the learner. We cannot quantify the advantage of the selection rule over random selection. [docs/results/coco/review_local.md]

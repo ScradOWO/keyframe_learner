@@ -6,7 +6,7 @@ Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-15. CS 7170 Advanc
     Set KF_TALK_NOTES to a local Markdown output path to save the script separately.
 
 Writes DeckCraft commands (positions in points on a 960 x 540 slide) and runs `deckcraft-cli run`. Every number on the
-slides comes from docs/results/comparison.csv, docs/results/int8_calibration.csv, docs/results/keyframe_counts.csv, docs/results/coco/*.md or
+slides comes from docs/results/comparison.csv, docs/results/keyframe_counts.csv, docs/results/coco/*.md or
 eval/published/CITATIONS.md; the separate speaker notes give the sources. Allow about 11 minutes for the talk.
 """
 import csv
@@ -374,7 +374,7 @@ def build(tmp):
     text([710, 338, 210, 30], "1.58 MB", size=24, bold=True)
     text([710, 370, 210, 30], "2 bytes per float, stage 4", size=12)
     bullets([500, 400, 420, 104],
-            ["We fit the shared 768-to-256 projection on stage 1 training boxes and keep it fixed.",
+            ["We fit the projection once on unlabeled SAM proposals from stage 1 training images, then freeze it.",
              "Each class starts with one keyframe. We add another only if the bits saved on examples exceed its storage cost.",
              "After each stage, we freeze the new keyframes."], size=12)
     notes("ROMIT · 3:30–4:40 (about 1 minute 10 seconds)\n\n"
@@ -388,7 +388,7 @@ def build(tmp):
           "A class gets its first keyframe in a stage automatically. Any further keyframe is kept only if it "
           "saves more bits on the examples than the new keyframe costs to store. After each stage the keyframes are frozen. After four stages the "
           "memory has 138 keyframes on average over three runs and takes 1.58 megabytes, counted at 2 bytes per "
-          "number like every other method. The projection uses only unlabeled stage 1 training proposals. The actual files average 3.16 MB in float32.\n\n"
+          "number like every other method. We fit the 768-to-256 projection once on unlabeled SAM proposals from stage 1 training images. The actual files average 3.16 MB in float32.\n\n"
           "Sources: memory/src/lib.rs, docs/memory.md, docs/results/comparison.csv (T4_n_keyframes 138.0, "
           "T4_total_bytes 1,581,318, checkpoint 3,164,626 bytes). The drawing is a sketch, not plotted data.")
 
@@ -559,33 +559,33 @@ def build(tmp):
     # ---------------------------------------------------------------------------------------------------------------
     # 10. Summary (Darshan)
     # ---------------------------------------------------------------------------------------------------------------
-    slide(10, "What stays fixed as the detector learns?")
-    text([40, 85, 880, 46], "The reference memory kept every frozen keyframe unchanged. Detection AP on the first 20 classes still fell by 0.78 points as new labels began competing for the same boxes.", size=16, bold=True)
-    text([40, 158, 480, 30], "How much smaller are the saved files?", size=17, bold=True)
-    table([40, 201, 480, 126],
-          [["Memory", "FP32", "INT8 export", "Saved"],
-           ["K=256", "3.165 MB", "1.404 MB", "55.65%"],
-           ["K=768", "19.135 MB", "4.838 MB", "74.71%"]],
-          [100, 123, 141, 116], size=13)
-    text([40, 345, 480, 75], "We stored the centers and directions as signed bytes. The top label changed on 0.57% of calibration crops for K=256 and 0.31% for K=768.", size=14)
-    text([40, 430, 480, 62], "These are measured file sizes. Scoring still uses FP32. We did not test INT8 detection on the full test set.", size=13, bold=True)
-    text([554, 158, 374, 30], "When a new class wins an old box", size=17, bold=True)
-    text([554, 198, 175, 22], "Stage 3", size=13, bold=True)
-    text([744, 198, 175, 22], "Stage 4", size=13, bold=True)
+    slide(10, "Summary")
+    text([40, 83, 880, 55], "Frozen keyframes stayed unchanged. Predictions could still change as new classes competed for the same boxes.", size=19, bold=True)
+    text([40, 162, 466, 25], "What the memory retained", size=17, bold=True)
+    text([40, 198, 466, 99],
+         "On the first 20 classes, the reference memory lost 0.78 AP points over four stages. Replay lost 12.23 points with a similar storage budget. Keyframes started lower and finished higher.", size=15)
+    text([40, 308, 466, 25], "Where it fell short", size=17, bold=True)
+    text([40, 344, 466, 91],
+         "Across all 80 classes, streaming LDA used less memory and scored higher than the reference model (10.26 vs. 8.55 mAP50). Unknown detections still produced many false positives.", size=15)
+    text([554, 162, 366, 27], "The same monitor, one stage later", size=17, bold=True)
+    text([554, 198, 175, 22], "Stage 3 · Monitor", size=13, bold=True)
+    text([744, 198, 175, 22], "Stage 4 · Keyboard", size=13, bold=True)
     for k, src in enumerate(monitor):
         tight = os.path.join(tmp, f"monitor-tight-{k}.jpg")
         Image.open(src).crop((80, 0, 480, 450)).save(tight, quality=92)
         picture(tight, [554 + k * 190, 222, 170, 191])
-    text([554, 429, 366, 65], "The monitor keyframes stayed fixed. A new keyboard keyframe scored better on this region.", size=13)
-    footnote("Stage 4 averages over three runs, with 27,699 calibration crops per run. File sizes include the projection where used. Source: docs/results/int8_calibration.csv.")
-    notes("DARSHAN · 9:35–10:55 (about 1 minute 20 seconds), then questions\n\n"
-          "Our main finding is that a small memory retained most of the original classes’ performance. "
-          "In the saved reference checkpoints, each earlier keyframe stayed byte-identical. Look at the monitor. "
-          "A new keyboard keyframe can still win a box, so old predictions can change.\n\n"
-          "The earlier table used a common two-byte budget. Here we measured actual files. We packed centers and directions into signed bytes, keeping scales, spreads and any projection in full precision. "
-          "The reference files shrank by about 56 percent and the wider model by about 75 percent. Fewer than one percent of top labels changed on known calibration crops. "
-          "We expand the values before scoring, so we cannot claim faster detection or lower runtime memory. Full-test AP after packing is still open.\n\n"
-          "Sources: docs/results/int8_calibration.csv, docs/results/comparison.csv, docs/detections/README.md (COCO 66635).")
+    box([40, 441, 880, 53], PANEL)
+    text([54, 448, 852, 40], "A compact memory can learn new classes while preserving most of its performance on earlier ones.", size=16, bold=True, anchor="middle")
+    footnote("Reference model K=256, q=16. Keyframes and replay average three runs. LDA ran once. Images from COCO 66635.")
+    notes("DARSHAN · 9:35–10:45 (about 1 minute 10 seconds), then questions\n\n"
+          "We started by asking how much of the past a detector needs to keep. Our reference memory stores summaries of similar crops. "
+          "At a budget of 1.58 MB it lost 0.78 AP points on the first 20 classes, the smallest drop among the eight methods we compared. "
+          "Replay started higher but lost 12.23 points at a similar budget.\n\n"
+          "The saved reference checkpoints preserved every earlier keyframe byte for byte. Look at the monitor on the right. "
+          "After the detector learned keyboards, a new keyframe scored better on the monitor region. The old representation survived, but the prediction changed.\n\n"
+          "Across all 80 classes, streaming LDA used less memory and beat the reference on mAP50. We also need to reject more background boxes. "
+          "Our strongest result is that a compact memory can learn new classes while retaining most of its performance on earlier ones. Thank you.\n\n"
+          "Sources: docs/results/comparison.csv, docs/detections/README.md (COCO 66635), demo/reference/kf/main/.")
 
 
 def main():
