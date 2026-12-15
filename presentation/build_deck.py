@@ -3,12 +3,13 @@
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-15. CS 7170 Advanced Perception.
 
     python3 presentation/build_deck.py            # writes presentation/Open-World-Keyframe-Detection.pptx
+    Set KF_TALK_NOTES to a local Markdown output path to save the script separately.
 
 Writes DeckCraft commands (positions in points on a 960 x 540 slide) and runs `deckcraft-cli run`. Every number on the
-slides comes from docs/results/comparison.csv, docs/results/keyframe_counts.csv, docs/results/coco/*.md or
-eval/published/CITATIONS.md; the speaker notes name the source of each. The talk is planned for about 12 minutes,
-4 minutes per speaker, leaving 3 minutes of the 15-minute slot for questions.
+slides comes from docs/results/comparison.csv, docs/results/int8_calibration.csv, docs/results/keyframe_counts.csv, docs/results/coco/*.md or
+eval/published/CITATIONS.md; the separate speaker notes give the sources. Allow about 11 minutes for the talk.
 """
+import csv
 import json
 import math
 import random
@@ -29,6 +30,7 @@ FONT = "Arial"
 N_SLIDES = 10
 
 cmds = []
+speaker_notes = []
 
 
 def c(cmd, params=None):
@@ -119,7 +121,8 @@ def bullets(rect, items, size=14):
 
 
 def notes(s):
-    c("slide.notes", {"text": s})
+    """Collect speaker notes separately for rehearsals."""
+    speaker_notes.append(s)
 
 
 def crop_panels(name, tmp):
@@ -154,7 +157,7 @@ def build(tmp):
     text([40, 186, 880, 60], "Open-World Keyframe Detection", size=44, bold=True)
     text([40, 262, 700, 80],
          "An object detector that labels known classes, marks unfamiliar objects as unknown and learns new "
-         "classes over time. The vision models are frozen. Only a small memory learns, with no gradient "
+         "classes over time. The vision models are frozen. A small memory learns new classes without gradient "
          "updates.", size=17)
     text([40, 400, 880, 20], "Atharva Keskar, Romit Basak, Darshan Kedari", size=15, bold=True)
     text([40, 426, 880, 18], "Northeastern University · December 15, 2026", size=13)
@@ -162,7 +165,7 @@ def build(tmp):
           "Our project is open-world keyframe detection. We built an object detector that does three things: it "
           "labels objects of classes it has learned, it labels objects of classes it has not learned as unknown, "
           "and it learns new classes over time.\n\n"
-          "It uses two frozen models, SAM and DINOv2. The only part that learns is a small memory, and it makes no "
+          "It uses two frozen models, SAM and DINOv2. A small memory learns the classes, and it makes no "
           "gradient updates. I will explain the problem and the method, Romit will explain the memory and how it "
           "compares with baselines, and Darshan will cover published results, label noise and our summary.")
 
@@ -290,21 +293,21 @@ def build(tmp):
              "If the lowest cost is above a cutoff, the output is unknown.",
              "The cutoff is set on separate calibration images so that 95% of known objects are accepted."],
             size=13)
-    footnote("Same box and features both times (COCO image 360393). Pizza is a Stage 3 class, so unknown is the "
-             "correct output after Stage 2.")
+    text([40, 480, 880, 24], "Both images show 0.79 because the box ranking scores round to the same value. The class decision uses the bit costs above.", size=12)
+    footnote("COCO image 360393. Ranking combines objectness with the match score. The detector suppresses overlapping duplicates.")
     notes("ATHARVA · 2:30–3:30 (about 1 minute)\n\n"
           "This is the pipeline. SAM proposes about 84 boxes per image. Each box is cropped, and DINOv2 turns the "
-          "crop into 768 numbers. SAM and DINOv2 are frozen. The keyframe memory is the only part that learns.\n\n"
+          "crop into 768 numbers. SAM and DINOv2 are frozen. The memory learns class labels. A shared objectness model helps rank the boxes.\n\n"
           "Here is one box around a pizza, scored by the memory after stage 2 and after stage 3. Pizza is a stage 3 "
           "class. After stage 2, the lowest-cost keyframe belongs to oven, at 666 bits. The cutoff is 580 bits, so "
           "the output is unknown, which is the correct answer at that point. After stage 3, a pizza keyframe "
           "describes the same box in 491 bits, below the cutoff of 582, so the output is pizza.\n\n"
-          "The cost in bits measures how well a keyframe fits the box: fewer bits means a better fit. The cutoff "
+          "The two 0.79 values rank detections. They are rounded scores, not probabilities. Fewer bits mean a better fit. The cutoff "
           "is set on calibration images that are not used for training or testing, so that 95% of known objects "
           "are accepted.\n\n"
           "Sources: costs and cutoffs computed from demo/reference/kf/main/state2.kfm and state3.kfm and "
-          "demo/reference/metrics.csv (raw:s95, alpha 0.5) for the task 1 box of COCO 360393, (70, 60, 627, 400). "
-          "The same procedure reproduces the published zebra example (723 vs 639 bits, 363 vs 580). Predictions "
+          "demo/reference/metrics.csv (raw:s95, alpha 0.5) for the fixed box of COCO 360393, (70, 60, 627, 400). "
+          "The same procedure reproduces the zebra example (723 vs 639 bits, 363 vs 580). Predictions "
           "match docs/detections/predictions.csv. Boxes per image: 763,155 test proposals / 9,119 images (README.md).")
 
     # ---------------------------------------------------------------------------------------------------------------
@@ -358,22 +361,22 @@ def build(tmp):
          "1 center    2 directions of variation    3 spread (size of the oval)\n"
          "Star: a new crop. Inside an oval: few bits. Far from every oval: many bits.\n"
          "A real keyframe has 256 dimensions and up to 16 directions.", size=11)
-    text([40, 338, 430, 20], "Stored for each keyframe", size=14, bold=True)
+    text([40, 338, 430, 20], "What each K=256 keyframe stores", size=14, bold=True)
     table([40, 362, 430, 130],
           [["Part", "Size"],
            ["1  center", "256 numbers"],
            ["2  directions of variation", "up to 16 × 256 numbers"],
-           ["3  spread along each direction, plus one for all others", "17 numbers"],
-           ["class label", "1 byte"]],
+           ["3  spread along each direction, plus one for all others", "up to 17 numbers"],
+           ["label, rank and crop count", "13 bytes in budget"]],
           [280, 150], size=11)
     text([500, 338, 200, 30], "138 keyframes", size=24, bold=True)
-    text([500, 370, 200, 30], "for 80 classes after stage 4", size=12)
+    text([500, 370, 200, 30], "80 classes, mean of 3 runs", size=12)
     text([710, 338, 210, 30], "1.58 MB", size=24, bold=True)
-    text([710, 370, 210, 30], "at 2 bytes per number", size=12)
-    bullets([500, 404, 420, 96],
-            ["About 8.7 KB per keyframe, plus one shared 768-to-256 projection",
-             "A class's first keyframe in a stage is always created. Each further one must lower the total bits",
-             "Keyframes are frozen after each stage; later stages only add new ones"], size=12)
+    text([710, 370, 210, 30], "2 bytes per float, stage 4", size=12)
+    bullets([500, 400, 420, 104],
+            ["We fit the shared 768-to-256 projection on stage 1 training boxes and keep it fixed.",
+             "Each class starts with one keyframe. We add another only if the bits saved on examples exceed its storage cost.",
+             "After each stage, we freeze the new keyframes."], size=12)
     notes("ROMIT · 3:30–4:40 (about 1 minute 10 seconds)\n\n"
           "This slide shows what the memory keeps. On the left, each dot is one training crop of one class, 768 "
           "numbers from DINOv2. The memory does not keep these crops.\n\n"
@@ -383,9 +386,9 @@ def build(tmp):
           "costs few bits. A crop far from every oval costs many bits. The drawing has 2 dimensions; a real "
           "keyframe has 256 and up to 16 directions.\n\n"
           "A class gets its first keyframe in a stage automatically. Any further keyframe is kept only if it "
-          "lowers the total number of bits. After each stage the keyframes are frozen. After four stages the "
+          "saves more bits on the examples than the new keyframe costs to store. After each stage the keyframes are frozen. After four stages the "
           "memory has 138 keyframes on average over three runs and takes 1.58 megabytes, counted at 2 bytes per "
-          "number like every other method. The saved float32 file is 3.2 megabytes.\n\n"
+          "number like every other method. The projection uses only unlabeled stage 1 training proposals. The actual files average 3.16 MB in float32.\n\n"
           "Sources: memory/src/lib.rs, docs/memory.md, docs/results/comparison.csv (T4_n_keyframes 138.0, "
           "T4_total_bytes 1,581,318, checkpoint 3,164,626 bytes). The drawing is a sketch, not plotted data.")
 
@@ -397,14 +400,14 @@ def build(tmp):
                             "rule. They differ in what they store per class.", size=13)
     table([40, 108, 880, 220],
           [["Method", "What it stores per class", "What happens to old classes when new ones arrive", "Memory"],
-           ["1-nearest neighbor", "every training crop", "nothing changes; every crop is kept", "599 MB"],
+           ["1-nearest neighbor", "every crop feature vector and label", "all previous features stay in memory", "599 MB"],
            ["Nearest class mean", "one mean", "means stay fixed", "0.1 MB"],
            ["Streaming LDA", "one mean, plus one covariance shared by all classes", "the shared covariance keeps "
                                                                                  "changing", "1.3 MB"],
-           ["Linear head with replay", "one weight vector, plus a buffer of old crops", "retrained with gradients "
+           ["Linear head with replay", "weights and a buffer of crop features", "retrained with gradients "
                                                                                        "on new data and the buffer",
             "1.5 MB"],
-           ["Keyframe memory (ours)", "1 to 5 keyframes: center, directions, spreads", "keyframes are frozen; new "
+           ["Keyframe memory (ours)", "one or more frozen group summaries", "keyframes are frozen; new "
                                                                                         "data only adds keyframes",
             "1.6 MB"]],
           [170, 300, 320, 90], size=12, bold_rows=(0, 5), shade_rows=(5,))
@@ -416,19 +419,20 @@ def build(tmp):
     text([500, 344, 420, 20], "What it builds on", size=14, bold=True)
     bullets([500, 370, 420, 130],
             ["Each keyframe is a probabilistic PCA model (Tipping and Bishop, 1999)",
-             "Per class this is the HDDA classifier (Bouveyron et al., 2007)",
+             "Class-specific subspaces build on HDDA (Bouveyron et al., 2007)",
              "Minimum description length for choosing the number of keyframes (Rissanen, 1978)"], size=12)
+    footnote("Stage 4 storage budget counts two bytes per floating-point value. All methods exclude the shared detector and feature extractor.")
     notes("ROMIT · 4:40–5:55 (about 1 minute 15 seconds)\n\n"
           "This slide places the keyframe memory next to the methods we compare against. All of them see the same "
           "crops and features and use the same rule for unknown, so the difference is what they store.\n\n"
-          "Nearest neighbor keeps every crop: 599 megabytes. Nearest class mean keeps one point per class, with "
+          "Nearest neighbor keeps every crop feature and label: 599 megabytes. Nearest class mean keeps one point per class, with "
           "no shape. Streaming LDA keeps a mean per class and one covariance shared by all classes, and that shared "
           "covariance keeps changing as new classes arrive. Replay keeps some old crops and retrains a linear "
-          "head with gradients. The keyframe memory keeps one to five shaped summaries per class and never "
+          "head with gradients. The keyframe memory keeps one or more summaries per class and never "
           "changes them after a stage.\n\n"
           "What is new is the combination: one cost in bits decides the label, the unknown decision and when to "
           "add a keyframe, with no gradient updates and no stored examples, tested on the full benchmark. The "
-          "parts are known: each keyframe is a probabilistic PCA model, per class this is the HDDA classifier, "
+          "parts are known: each keyframe is a probabilistic PCA model, the class subspaces are related to HDDA, "
           "and the growth rule is minimum description length.\n\n"
           "Sources: docs/memory.md, docs/baselines.md, docs/results/comparison.csv. References: Tipping and Bishop, "
           "Neural Computation 1999; Bouveyron, Girard and Schmid, Comm. Stat. 2007; Rissanen, Automatica 1978.")
@@ -437,45 +441,37 @@ def build(tmp):
     # 7. Internal baselines (Romit)
     # ---------------------------------------------------------------------------------------------------------------
     slide(7, "Results against baselines on the same pipeline")
-    methods = [("Keyframes, K=256 (ours)", "1.6 MB", 8.55, 0.78, True),
-               ("Keyframes, K=768 (ours, exploratory)", "9.6 MB", 10.48, 1.86, True),
-               ("Nearest class mean", "0.1 MB", 8.87, 1.91, False),
-               ("Streaming LDA", "1.3 MB", 10.26, 2.52, False),
-               ("Linear head with replay", "1.5 MB", 6.98, 12.23, False),
-               ("1-nearest neighbor", "599 MB", 9.76, 2.51, False),
-               ("Linear head, all crops kept", "599 MB", 11.33, 1.46, False),
-               ("Linear head, no memory", "0.1 MB", 1.02, 23.72, False)]
-    text([40, 82, 230, 16], "Method", size=11, bold=True)
-    text([262, 82, 56, 16], "Memory", size=11, bold=True, align="right")
-    text([336, 82, 260, 16], "Stage 4 mAP50 (higher is better)", size=11, bold=True)
-    text([630, 82, 290, 16], "AP lost on first 20 classes (lower is better)", size=11, bold=True)
-    for k, (name, mb, m, loss, ours) in enumerate(methods):
-        y = 104 + k * 34
-        if ours:
-            box([36, y - 2, 888, 30], PANEL)
-        text([40, y + 6, 222, 18], name, size=12, bold=ours)
-        text([262, y + 6, 56, 18], mb, size=12, align="right")
-        box([336, y + 5, 224 * m / 12, 16], TEAL if ours else GRAY)
-        text([342 + 224 * m / 12, y + 6, 50, 18], f"{m:.2f}", size=11, bold=ours)
-        box([630, y + 5, 240 * loss / 24, 16], TEAL if ours else GRAY)
-        text([636 + 240 * loss / 24, y + 6, 50, 18], f"{loss:.2f}", size=11, bold=ours)
-    bullets([40, 384, 880, 110],
-            ["K=256 lost the least AP on the first 20 classes: 0.78, against 12.23 for replay with the same memory. "
-             "It also started lower (20.5 at stage 1, against 23.7 for the linear heads).",
-             "On stage 4 mAP50 it does not beat the simpler small methods: nearest class mean 8.87, streaming LDA "
-             "10.26.",
-             "Storing every crop (599 MB) gives 9.76 to 11.33."], size=12)
-    footnote("mAP50: mean average precision, box overlap at least 50%. Keyframes and replay: mean of 3 runs; others: "
-             "1 run with an earlier script. K=768 also changes the growth cost (q=4) and was run after the main study.")
+    with open(os.path.join(ROOT, "docs/results/comparison.csv"), newline="") as f:
+        results = {row["method"]: row for row in csv.DictReader(f)}
+    methods = [("Keyframes K=256 q=16", "Keyframes K=256"),
+               ("Keyframes K=768 q=4", "Keyframes K=768 (exploratory)"),
+               ("Nearest class mean", "Nearest class mean"), ("Streaming LDA", "Streaming LDA"),
+               ("Matched replay", "Linear head with replay"), ("1-NN", "1-nearest neighbor"),
+               ("Joint linear", "Joint linear, all features kept"),
+               ("Fine-tuned linear", "Linear head without replay")]
+    text([40, 78, 880, 26], "The last three columns track the same 20 original classes. Overall mAP50 covers all 80 classes after stage 4.", size=14)
+    rows = [["Method", "Budget (MB)", "Overall mAP50", "Initial AP", "Final AP", "AP lost"]]
+    for key, name in methods:
+        row = results[key]
+        score = f"{float(row['T4_mAP50']):.2f}"
+        if row["T4_SD"]:
+            score += f" ± {float(row['T4_SD']):.2f}"
+        rows.append([name, f"{float(row['inference_MB']):.2f}", score] +
+                    [f"{float(row[k]):.2f}" for k in ("T1_mAP50", "T4_original_20_AP", "T1_AP_loss")])
+    table([40, 112, 880, 276], rows, [263, 116, 155, 115, 115, 116], size=13,
+          bold_rows=(0, 1, 2), shade_rows=(1, 2))
+    text([40, 403, 880, 42], "K=256 lost the least AP. It started below replay and finished 8.26 points ahead on the original classes. Joint training finished highest on those classes.", size=14, bold=True)
+    text([40, 452, 880, 44], "The budget counts two bytes per float and excludes shared models. Keyframes and replay show means over three runs with standard deviations for overall mAP50. Other methods ran once with an earlier script.", size=12)
+    footnote("mAP50 averages precision across classes at 50% box overlap. AP loss uses unrounded values. K=768 also changes the growth cost from q=16 to q=4.")
     notes("ROMIT · 5:55–7:15 (about 1 minute 20 seconds)\n\n"
           "These are the results on the same pipeline. mAP50 is mean average precision over all 80 classes; a "
           "detection counts when the class is right and the box overlaps the true box by at least half. The right "
           "column is forgetting: how many AP points the first 20 classes lost between stage 1 and stage 4.\n\n"
-          "Our reference memory, K=256, lost 0.78 points, the smallest drop of all methods. Replay with the same "
-          "memory lost 12.2, and a linear head with no memory lost 23.7. Our memory also started lower, at 20.5 "
+          "Our reference memory, K=256, lost 0.78 points, the smallest drop of all methods. Replay with a similar "
+          "budget lost 12.2, and a linear head without replay lost 23.7. Our memory also started lower, at 20.5 "
           "against 23.7, which makes a small drop easier.\n\n"
-          "On overall detection quality it does not beat the simple small methods: nearest class mean reaches "
-          "8.87 with a tenth of the memory, and streaming LDA 10.26. Methods that store every crop reach 9.8 to "
+          "On the first 20 classes we ended at 19.75 versus 11.49 for replay. Across all 80 classes, nearest class mean reaches "
+          "8.87 with under a tenth of the budget, and streaming LDA 10.26. Methods that store every crop reach 9.8 to "
           "11.3. The K=768 version reaches 10.48, but it changes two settings at once and was run after the main "
           "study, so we treat it as exploratory.\n\n"
           "Source: docs/results/comparison.csv and docs/results/README.md.")
@@ -485,44 +481,36 @@ def build(tmp):
     # ---------------------------------------------------------------------------------------------------------------
     slide(8, "Comparison with published detectors")
     text([40, 80, 880, 36],
-         "Same M-OWODB split files and ORE's evaluation code. The published detectors train a whole ResNet-50 "
-         "detector on the benchmark. We train only the memory on top of frozen SAM and DINOv2.", size=13)
+         "We used the M-OWODB splits and ORE evaluator. Published systems train detectors with different backbones and boxes. We classify fixed SAM boxes using frozen DINOv2 features.", size=13)
     table([40, 124, 600, 250],
           [["Detector", "How it is built", "Stage 1 mAP50", "Stage 4 mAP50", "Unknown recall, stage 1/2/3"],
-           ["ORE (CVPR 2021)", "trained Faster R-CNN", "56.0", "25.3", "4.9 / 2.9 / 3.9"],
+           ["ORE without EBUI", "trained Faster R-CNN", "56.0", "25.3", "4.9 / 2.9 / 3.9"],
            ["OW-DETR (CVPR 2022)", "trained Deformable DETR", "59.2", "27.8", "7.5 / 6.2 / 5.7"],
            ["PROB (CVPR 2023)", "trained Deformable DETR", "59.5", "31.5", "19.4 / 17.4 / 19.6"],
            ["CAT (CVPR 2023)", "trained Deformable DETR", "60.0", "29.9", "23.7 / 19.1 / 24.4"],
            ["Ours, K=256", "frozen models + memory", "20.5", "8.6", "12.0 / 14.8 / 6.2"],
            ["Ours, K=768", "same, larger memory", "22.6", "10.5", "17.0 / 15.3 / 10.6"]],
           [154, 150, 62, 62, 172], bold_rows=(0, 5, 6), shade_rows=(5, 6))
-    box([660, 124, 260, 120], PANEL)
-    text([676, 136, 230, 18], "Known classes: much lower", size=14, bold=True)
-    text([676, 160, 230, 80], "We never adjust SAM's boxes, and the features are fixed. On our pipeline even the "
-                              "best classifier that stores every crop reaches 11.3.", size=12)
-    box([660, 254, 260, 120], PANEL)
-    text([676, 266, 230, 36], "Unknown recall: above ORE and OW-DETR", size=14, bold=True)
-    text([676, 306, 230, 64], "This mostly comes from SAM's boxes: linear heads on our pipeline also reach 15.3 "
-                              "at stage 1. Unknown precision is low.", size=12)
-    text([40, 390, 880, 36],
-         "Unknown recall: the share of objects from classes not yet introduced that the detector finds and labels "
-         "unknown.", size=12)
-    text([40, 426, 880, 60],
-         "Read this as a comparison of whole systems. DINOv2 was pretrained on web images that may include the "
-         "unknown classes, and we converted the COCO labels ourselves.", size=12, bold=True)
-    footnote("Published: ORE without EBUI as reported in OW-DETR, PROB and CAT; PROB and CAT Table 1. Ours: mean of 3 "
+    text([656, 124, 268, 42], "Same pipeline, stage 1\nUnknown objects", size=14, bold=True)
+    matched = [["Method", "Recall", "AP50"]]
+    for key, name in [("Keyframes K=256 q=16", "K=256"), ("Keyframes K=768 q=4", "K=768"),
+                      ("Nearest class mean", "Class mean"), ("Streaming LDA", "LDA"), ("Joint linear", "Joint linear")]:
+        row = results[key]
+        matched.append([name, f"{float(row['T1_u_recall']):.1f}%", f"{float(row['T1_unknown_ap50']):.2f}"])
+    table([656, 174, 264, 200], matched, [111, 80, 73], size=12, shade_rows=(1, 2))
+    text([40, 390, 880, 44], "All four published detectors score higher on known classes. K=768 finds more unknown objects than ORE and OW-DETR, but other classifiers using the same boxes also find many of them.", size=13, bold=True)
+    text([40, 442, 880, 54], "Recall measures the share of unseen objects found and labeled unknown. Unknown AP50 also penalizes false positives. These comparisons cannot isolate SAM’s contribution. DINOv2 may have seen these classes during pretraining.", size=12)
+    footnote("Published: ORE without EBUI as reported in OW-DETR, PROB and CAT; PROB and CAT Table 1. Keyframes: mean of 3 "
              "runs. Sources: eval/published/CITATIONS.md and docs/results/comparison.csv.")
     notes("DARSHAN · 7:15–8:25 (about 1 minute 10 seconds)\n\n"
           "This is how we compare with published results on the same benchmark: four standard open-world "
-          "detectors, scored with the same split files and the same ORE evaluation code.\n\n"
+          "detectors, scored with the published split. We used the ORE evaluator for our runs.\n\n"
           "On known classes we are much lower: 20.5 mAP50 after stage 1 against 56 to 60, and 8.6 after stage 4 "
           "against 25 to 32. These detectors train their whole network, including where the boxes go. We never "
-          "adjust SAM's boxes, and on our pipeline even a classifier that stores every crop reaches only 11.3, so "
-          "the limit is the boxes and features.\n\n"
-          "Our unknown recall is above ORE and OW-DETR. Most of that comes from SAM's boxes: plain linear heads on "
-          "our pipeline also reach 15.3 at stage 1. And the precision of our unknown outputs is low. DINOv2 may "
-          "also have seen the unknown classes during pretraining. So we read this table as a comparison of whole "
-          "systems, not of the memory alone.\n\n"
+          "adjust SAM's boxes. Even joint training on our features reaches only 11.33 mAP50. Several parts of the systems differ.\n\n"
+          "For unknown objects at stage 1, the wider memory finds about 17 percent, compared with 15.3 percent for the joint linear head. "
+          "Its unknown AP50 is only 3.03. Many high-ranked unknown predictions are false positives. "
+          "This comparison cannot tell us how much of the result comes from SAM. DINOv2 pretraining could also include these classes.\n\n"
           "Sources: eval/published/CITATIONS.md, docs/results/comparison.csv, docs/eval_protocol.md.")
 
     # ---------------------------------------------------------------------------------------------------------------
@@ -530,9 +518,7 @@ def build(tmp):
     # ---------------------------------------------------------------------------------------------------------------
     slide(9, "Training with wrong or missing labels")
     text([40, 80, 880, 36],
-         "A separate experiment on labeled COCO crops, with its own class order and an earlier version of the "
-         "memory. It measures classification accuracy, not detection. Wrong labels are added to training only.",
-         size=13)
+         "We tested an earlier memory on annotated COCO crops with a different class order. Here we measure classification accuracy. We changed training labels only and kept test labels clean.", size=13)
     c("insert.chart", {"type": "column", "rect": [30, 126, 490, 300], "categories": ["Correct labels", "10% wrong",
                                                                                       "20% wrong"],
                        "series": [{"name": "Keyframes", "values": [73.9, 71.9, 67.7]},
@@ -544,78 +530,62 @@ def build(tmp):
     box([540, 126, 380, 128], PANEL)
     text([556, 138, 350, 18], "Reviewing the labels the memory flags", size=14, bold=True)
     text([556, 162, 350, 88],
-         "The memory flags crops that another class describes with fewer bits. Correcting the 10,000 most flagged "
-         "crops fixed 3,945 wrong labels and raised accuracy from 67.7% to 71.6% (73.9% with correct labels).",
-         size=12)
+         "With 20% label noise, a simulated reviewer checked 10,000 flagged training rows and fixed 3,945 labels on average. After retraining, accuracy on the original classes rose from 67.7% to 71.6%.", size=12)
     box([540, 266, 380, 160], PANEL)
     text([556, 278, 350, 18], "Labeling clusters instead of every crop", size=14, bold=True)
-    text([556, 302, 350, 40], "A simulated teacher names each cluster from 5 examples. Accuracy over all 80 "
-                              "classes:", size=12)
+    text([556, 302, 350, 40], "A teacher samples up to five crops per cluster. The table shows accuracy across all 80 classes.", size=12)
     table([556, 346, 348, 66],
           [["20 clusters", "40 clusters", "80 clusters", "every crop"],
            ["59.3%", "60.8%", "62.0%", "65.8%"]],
           [87, 87, 87, 87], size=11)
     text([40, 438, 880, 50],
-         "On the first 20 classes the memory scores higher than 1-NN and LDA at every noise level. Screening acts on "
-         "new training crops before they are learned. It never edits or deletes a frozen keyframe.", size=13,
-         bold=True)
+         "Review corrects a copy of the training data before rebuilding the memory. More clusters also allow more labels, so the experiment cannot separate those effects.", size=13, bold=True)
     footnote("Correct-label bars: 1 run; noisy bars: 3 runs. Sources: docs/results/coco/noise_local.md (commit f348956), "
              "review_local.md and promote_local.md (commit a4764f8).")
     notes("DARSHAN · 8:25–9:35 (about 1 minute 10 seconds)\n\n"
           "Real labels contain mistakes, so we tested wrong training labels. This is a separate experiment on "
           "labeled COCO crops, with its own class order and an earlier version of the memory, and it measures "
-          "classification accuracy, not detection. Each wrong label is the closest other class, which is the "
-          "hardest kind of mistake. Test labels are correct.\n\n"
+          "classification accuracy, not detection. Each wrong label is the closest other class, according to the feature means. Test labels are correct.\n\n"
           "On the first 20 classes, the memory goes from 73.9% with correct labels to 67.7% with 20% wrong "
           "labels, higher than nearest neighbor and streaming LDA at every level. A linear head that keeps every "
           "crop is higher still.\n\n"
           "The memory can also point at suspicious labels: crops another class describes with far fewer bits. "
-          "Correcting the 10,000 most flagged crops fixed 3,945 wrong labels and brought accuracy back to 71.6%. "
-          "Naming clusters from five examples each, instead of labeling every crop, reaches 62.0% with 80 "
-          "clusters, against 65.8% with every crop labeled. Screening happens before a crop is learned and never "
-          "changes a frozen keyframe.\n\n"
+          "We simulated review using the true labels, then rebuilt the memory from the corrected copy. "
+          "At 10,000 reviews the first 20 classes recovered 3.9 points. We have no random-review baseline. "
+          "With up to five examples per cluster, 80 clusters per stage gave 62.0 percent across all classes. "
+          "More clusters also increase the labeling budget.\n\n"
           "Sources: docs/results/coco/noise_local.md, review_local.md, promote_local.md, README.md.")
 
     # ---------------------------------------------------------------------------------------------------------------
     # 10. Summary (Darshan)
     # ---------------------------------------------------------------------------------------------------------------
-    slide(10, "Summary")
-    cols = [("Results", ["Smallest AP drop on the first 20 classes of the 8 methods (0.78, from a lower start)",
-                         "No stored examples and no gradient updates; 1.6 MB",
-                         "The same bits score gives the label, the unknown decision and the growth rule"]),
-            ("Limitations", ["Known-class mAP50 is far below trained detectors; SAM's boxes are never adjusted",
-                             "Simple small methods (class means, LDA) match or beat it on mAP50",
-                             "A new class can take an old object's box (right)",
-                             "Unknown predictions have low precision"]),
-            ("Directions", ["Per-class score offsets against box stealing (implemented, not yet tested on all "
-                            "runs)",
-                            "Separate unknown objects from background with an any-object model (implemented as a "
-                            "cutoff rule)"])]
-    for k, (head, items) in enumerate(cols):
-        x = 40 + k * 300
-        box([x, 84, 280, 236], PANEL)
-        text([x + 16, 98, 248, 22], head, size=17, bold=True)
-        bullets([x + 16, 130, 248, 184], items, size=13)
-    text([40, 380, 400, 50], "Thank you", size=32, bold=True)
-    text([560, 330, 360, 14], "A new class takes an old box: monitor after stage 3, keyboard after stage 4",
-         size=10)
+    slide(10, "What stays fixed as the detector learns?")
+    text([40, 85, 880, 46], "The reference memory kept every frozen keyframe unchanged. Detection AP on the first 20 classes still fell by 0.78 points as new labels began competing for the same boxes.", size=16, bold=True)
+    text([40, 158, 480, 30], "How much smaller are the saved files?", size=17, bold=True)
+    table([40, 201, 480, 126],
+          [["Memory", "FP32", "INT8 export", "Saved"],
+           ["K=256", "3.165 MB", "1.404 MB", "55.65%"],
+           ["K=768", "19.135 MB", "4.838 MB", "74.71%"]],
+          [100, 123, 141, 116], size=13)
+    text([40, 345, 480, 75], "We stored the centers and directions as signed bytes. The top label changed on 0.57% of calibration crops for K=256 and 0.31% for K=768.", size=14)
+    text([40, 430, 480, 62], "These are measured file sizes. Scoring still uses FP32. We did not test INT8 detection on the full test set.", size=13, bold=True)
+    text([554, 158, 374, 30], "When a new class wins an old box", size=17, bold=True)
+    text([554, 198, 175, 22], "Stage 3", size=13, bold=True)
+    text([744, 198, 175, 22], "Stage 4", size=13, bold=True)
     for k, src in enumerate(monitor):
         tight = os.path.join(tmp, f"monitor-tight-{k}.jpg")
         Image.open(src).crop((80, 0, 480, 450)).save(tight, quality=92)
-        picture(tight, [560 + k * 184, 348, 160, 160])
-    notes("DARSHAN · 9:35–10:35 (about 1 minute), then questions\n\n"
-          "To summarize. The keyframe memory had the smallest AP drop on the first 20 classes of the eight "
-          "methods, though from a lower starting point. It keeps no examples, uses no gradient updates and takes "
-          "1.6 megabytes, and one bits score gives the label, the unknown decision and the growth rule.\n\n"
-          "The limitations: known-class accuracy is far below trained detectors because SAM's boxes are never "
-          "adjusted. Simple small methods like class means and streaming LDA match or beat it on mAP. A new class "
-          "can still take an old object's box: in the pictures, the monitor keyframes did not change, but the new "
-          "keyboard keyframes fit the box with fewer bits. And unknown predictions have low precision.\n\n"
-          "Two directions are already implemented in our code: per-class score offsets to stop new classes taking "
-          "old boxes, and a class-agnostic any-object model to separate unknown objects from background. Neither "
-          "is evaluated on all runs yet. Thank you.\n\n"
-          "Sources: docs/results/comparison.csv, docs/results/README.md, docs/memory.md (--kf-bias), "
-          "baselines/rules.py (null rule), docs/detections/README.md (COCO 66635).")
+        picture(tight, [554 + k * 190, 222, 170, 191])
+    text([554, 429, 366, 65], "The monitor keyframes stayed fixed. A new keyboard keyframe scored better on this region.", size=13)
+    footnote("Stage 4 averages over three runs, with 27,699 calibration crops per run. File sizes include the projection where used. Source: docs/results/int8_calibration.csv.")
+    notes("DARSHAN · 9:35–10:55 (about 1 minute 20 seconds), then questions\n\n"
+          "Our main finding is that a small memory retained most of the original classes’ performance. "
+          "In the saved reference checkpoints, each earlier keyframe stayed byte-identical. Look at the monitor. "
+          "A new keyboard keyframe can still win a box, so old predictions can change.\n\n"
+          "The earlier table used a common two-byte budget. Here we measured actual files. We packed centers and directions into signed bytes, keeping scales, spreads and any projection in full precision. "
+          "The reference files shrank by about 56 percent and the wider model by about 75 percent. Fewer than one percent of top labels changed on known calibration crops. "
+          "We expand the values before scoring, so we cannot claim faster detection or lower runtime memory. Full-test AP after packing is still open.\n\n"
+          "Sources: docs/results/int8_calibration.csv, docs/results/comparison.csv, docs/detections/README.md (COCO 66635).")
 
 
 def main():
@@ -625,6 +595,11 @@ def main():
         with open(path, "w") as f:
             f.write("\n".join(cmds) + "\n")
         subprocess.run(["deckcraft-cli", "run", "--cmd-file", path, "--save", OUT], check=True)
+    if os.environ.get("KF_TALK_NOTES"):
+        with open(os.environ["KF_TALK_NOTES"], "w") as f:
+            f.write("# Open-World Keyframe Detection\n\n")
+            for i, body in enumerate(speaker_notes, 1):
+                f.write(f"## Slide {i} · {body}\n\n")
     print(OUT)
 
 

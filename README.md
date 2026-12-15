@@ -99,13 +99,13 @@ The study uses **389,421 labeled training boxes**, 3,978 calibration images and 
 
 The reference lost fewer AP points than matched replay. The exploratory memory used 98.4% fewer inference bytes than 1-NN. Streaming LDA came within 0.22 mAP50 points while using substantially less storage than the exploratory memory. Single-seed baselines limit the conclusions we can draw from small gaps.
 
-Memory budgets charge two bytes per float across methods. The actual Rust checkpoints use 32-bit floats. The parameter q affects the decision to grow the memory. It does not quantize the saved model.
+Memory budgets charge two bytes per float across methods. The actual Rust checkpoints use 32-bit floats. The parameter q affects the decision to grow the memory. A [separate INT8 export experiment](docs/results/int8_calibration.csv) measured actual file sizes and label changes on known calibration crops. It reduced the mean K=256 checkpoint from 3.165 MB to 1.404 MB and K=768 from 19.135 MB to 4.838 MB. These files expand to FP32 for scoring. Full-test mAP50 after packing remains unmeasured.
 
 [All results and limitations](docs/results/README.md) · [Comparison CSV](docs/results/comparison.csv) · [Full reproduction instructions](docs/reproduce.md)
 
 ## What happens when labels are wrong?
 
-[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. Rerunning the crop sweeps requires a separate COCO feature cache that is excluded from the submission. Naming 80 clusters per task instead of 20 raised all-class accuracy from 59.3% to 62.0% (clean labels: 65.8%). In the [label review study](docs/results/coco/review_local.md), reviewing the 10,000 training crops the memory found most suspicious fixed 3,945 of the wrong labels and recovered most of the loss from 20% label noise. Screening only filters or corrects incoming training crops; frozen keyframes are never edited or removed.
+[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. Rerunning the crop sweeps requires a separate COCO feature cache that is excluded from the submission. Naming 80 clusters per task instead of 20 raised all-class accuracy from 59.3% to 62.0% (clean labels: 65.8%). In the [label review study](docs/results/coco/review_local.md), reviewing the 10,000 training crops the memory found most suspicious fixed 3,945 of the wrong labels and recovered most of the loss from 20% label noise. The simulated reviewer corrected a copy of the training labels. We then trained a fresh memory on that copy.
 
 ## Code map
 
