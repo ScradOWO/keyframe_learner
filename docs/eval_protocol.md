@@ -8,7 +8,7 @@ The [ORE lists](../eval/splits/ore_m_owodb/) and [upstream evaluator](../eval/or
 
 Each task introduces 20 classes. Training uses only nondifficult boxes of that task's new classes in its training list. Images assigned to test or calibration are excluded from training, even when the published lists overlap. The 3,978 unique calibration images supply thresholds and model selection. The other classes remain unknown during evaluation until their task arrives.
 
-All methods score the same proposals. The evaluator retains all 10,246 entries of `all_task_test.txt`, including repeats, while extraction runs once per unique image. As in the upstream evaluator, repeated entries affect the count of positives. COCO annotations are converted locally to VOC XML with floor plus one for the top left, ceiling for the bottom right and crowd annotations marked difficult. Differences from the authors' converted XML are possible.
+All methods score the same proposals. The evaluator retains all 10,246 entries of [all_task_test.txt](../eval/splits/ore_m_owodb/all_task_test.txt), including repeats, while extraction runs once per unique image. As in the upstream evaluator, repeated entries affect the count of positives. COCO annotations are converted locally to VOC XML with floor plus one for the top left, ceiling for the bottom right and crowd annotations marked difficult. Differences from the authors' converted XML are possible.
 
 ## Detection and metrics
 

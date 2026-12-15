@@ -14,7 +14,7 @@ We wanted to know how much of the past we actually need to save to do that. Our 
 
 ### Sources
 
-Project proposal and docs/memory.md
+[Keyframe design](../docs/memory.md)
 
 ## 2. Our first keyframes tracked which switches fired
 
@@ -28,7 +28,7 @@ During learning, a weak match or a conflicting label could create a new keyframe
 
 ### Sources
 
-Original learner, memory-study branch, src/model.rs, Config, expand and learn. The four-switch example uses illustrative inputs.
+The four-switch example illustrates the original design with made-up inputs. Slide 3 shows the trained memory.
 
 ## 3. What the keyframe stores
 
@@ -44,7 +44,7 @@ The diamond is an actual test crop. Romit will show how we scored it.
 
 ### Sources
 
-Task 2 reference checkpoint, demo/reference/kf/main/state2.kfm, K=256, q=16, seed 0. One-based record positions 13, 40 and 41. See memory/src/lib.rs, record_bytes, and docs/results/keyframe_counts.csv. The chart uses the plane through these three anchors. The axes follow the line between zebra centers and the perpendicular toward horse, rotated for readability. Ellipses show one standard deviation of the projected fitted covariance. They are not decision boundaries. The test point comes from COCO 449406, proposal (107, 102, 309, 276).
+Task 2 reference checkpoint, [state2.kfm](../demo/reference/kf/main/state2.kfm), K=256, q=16, seed 0. One-based record positions 13, 40 and 41. See [lib.rs](../memory/src/lib.rs), record_bytes, and [keyframe_counts.csv](../docs/results/keyframe_counts.csv). The chart uses the plane through these three anchors. The axes follow the line between zebra centers and the perpendicular toward horse, rotated for readability. Ellipses show one standard deviation of the projected fitted covariance. They are not decision boundaries. The test point comes from COCO 449406, proposal (107, 102, 309, 276).
 
 ## 4. How the detector labels an object
 
@@ -58,7 +58,7 @@ Now we add 20 more classes using separate training images. We use exactly the sa
 
 ### Sources
 
-La Malula, Zebra ii, CC BY 2.0, https://www.flickr.com/photos/marcelag/2803472112/ . Original and cropped view. COCO 449406, SAM box (107, 102, 309, 276), q0_test shard 64. Reference K=256 q=16 seed 0. Costs and cutoffs rounded to whole bits from state1.kfm, state2.kfm and demo/reference/metrics.csv. Predictions verified against docs/detections/predictions.csv.
+La Malula, Zebra ii, CC BY 2.0, https://www.flickr.com/photos/marcelag/2803472112/ . Original and cropped view. COCO 449406, SAM box (107, 102, 309, 276), q0_test shard 64. Reference K=256 q=16 seed 0. Costs and cutoffs rounded to whole bits from [state1.kfm](../demo/reference/kf/main/state1.kfm), [state2.kfm](../demo/reference/kf/main/state2.kfm) and [metrics.csv](../demo/reference/metrics.csv). Predictions verified against [predictions.csv](../docs/detections/predictions.csv).
 
 ## 5. Detection results after four tasks
 
@@ -72,7 +72,7 @@ The wider version kept all 768 dimensions and made new groups cheaper to create.
 
 ### Sources
 
-docs/results/comparison.csv and docs/eval_protocol.md. K=256 uses q=16. K=768 uses q=4. AP loss compares the same original classes at tasks 1 and 4. Budget excludes shared encoders.
+[comparison.csv](../docs/results/comparison.csv) and [eval_protocol.md](../docs/eval_protocol.md). K=256 uses q=16. K=768 uses q=4. AP loss compares the same original classes at tasks 1 and 4. Budget excludes shared encoders.
 
 ## 6. Why an old prediction can change
 
@@ -86,7 +86,7 @@ Darshan will explain what happens when we learn from imperfect labels.
 
 ### Sources
 
-docs/detections/predictions.csv, image 66635. Ian D, Wireless keyboard and mouse, CC BY 2.0, https://www.flickr.com/photos/ian_d/256415658/ . Cropped reference predictions. Unknown recall from docs/results/comparison.csv.
+[predictions.csv](../docs/detections/predictions.csv), image 66635. Ian D, Wireless keyboard and mouse, CC BY 2.0, https://www.flickr.com/photos/ian_d/256415658/ . Cropped reference predictions. Unknown recall from [comparison.csv](../docs/results/comparison.csv).
 
 ## 7. What happens when labels are wrong?
 
@@ -100,7 +100,7 @@ Read across the keyframe row. With clean training, it still got about 74 out of 
 
 ### Sources
 
-Darshan Kedari, mislabel-handling at f348956, noise_local.md, first table, nearest rows. Clean replication in docs/results/coco/clean_bytes.csv. Noisy cells are archived means across three seeds.
+Darshan Kedari, [noise study](../docs/results/coco/noise_local.md), first table, nearest rows. Clean replication in [clean_bytes.csv](../docs/results/coco/clean_bytes.csv). Noisy cells are archived means across three seeds.
 
 ## 8. How many examples need a label?
 
@@ -114,4 +114,4 @@ Our clearest result is that a small set of frozen keyframes preserved earlier cl
 
 ### Sources
 
-docs/results/coco/promote_local.md, all seen objects after Task 4, keyframe row only. Ground truth is one run. Each teacher setting averages three runs. See docs/results/coco/README.md for limitations.
+[promote_local.md](../docs/results/coco/promote_local.md), all seen objects after Task 4, keyframe row only. Ground truth is one run. Each teacher setting averages three runs. See [README.md](../docs/results/coco/README.md) for limitations.

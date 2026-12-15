@@ -128,12 +128,4 @@
 | uniform | linear, joint | 153.4 (n=1) | 153.4 ± 0.0 (n=3) | 153.4 ± 0.0 (n=3) | 153.4 ± 0.0 (n=3) |
 | uniform | linear, task by task, no replay | 0.1 (n=1) | 0.1 ± 0.0 (n=3) | 0.1 ± 0.0 (n=3) | 0.1 ± 0.0 (n=3) |
 
-Files used:
-
-- clean 0%: clean_s0.txt
-- nearest 5%: nearest_p5_s0.txt, nearest_p5_s1.txt, nearest_p5_s2.txt
-- nearest 10%: nearest_p10_s0.txt, nearest_p10_s1.txt, nearest_p10_s2.txt
-- nearest 20%: nearest_p20_s0.txt, nearest_p20_s1.txt, nearest_p20_s2.txt
-- uniform 5%: uniform_p5_s0.txt, uniform_p5_s1.txt, uniform_p5_s2.txt
-- uniform 10%: uniform_p10_s0.txt, uniform_p10_s1.txt, uniform_p10_s2.txt
-- uniform 20%: uniform_p20_s0.txt, uniform_p20_s1.txt, uniform_p20_s2.txt
+See the [study notes](README.md) for inputs, rerun commands and limitations.

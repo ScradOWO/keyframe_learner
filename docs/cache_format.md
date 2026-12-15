@@ -2,9 +2,9 @@
 
 Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · December 14, 2026
 
-Python writes and reads the same shared cache for all methods. The memory adapter converts the appropriate rows into little-endian TSK1 and QRY1 files for the Rust binary.
+The [reproduction steps](reproduce.md) generate this cache locally. The submission contains the code and results. Python writes and reads the same shared cache for all methods. The memory adapter converts the appropriate rows into little-endian TSK1 and QRY1 files for the Rust binary.
 
-For the [earlier pilot](results/pilots/), point `KF_ROOT` at `datasets/ore_pilot`. Its ground-truth rows cover the selected training and calibration images. Proposal rows and mask records exist only for images with aligned legacy SAM output. Use this cache for the fixed ranking comparison. A calibration proposal sweep needs broader coverage.
+The [earlier pilot](results/pilots/) used a separate external cache. Its ground-truth rows cover the selected training and calibration images. Proposal rows and mask records exist only for images with aligned legacy SAM output. That cache supported the fixed ranking comparison. A calibration proposal sweep needs broader coverage.
 
 ## Layout
 

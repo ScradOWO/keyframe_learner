@@ -27,6 +27,8 @@ Open [the interactive demo](docs/memory_demo.html) in a browser after downloadin
 
 Run the commands below from the repository root in Bash or fish. We tested Python 3.12.15 and Rust 1.99.1 with Cargo. Both Rust programs build offline with the standard library. The checks below need no GPU, model downloads or training data.
 
+The [memory manifest](memory/Cargo.toml), [COCO manifest](local_coco/Cargo.toml), [Python requirements](requirements.txt), [submission tests](tests/test_submission.py) and [trained checkpoints](demo/reference/kf/main/) are included. All commands use paths relative to the submission root. The commands create the virtual environment, build directories and demo outputs locally.
+
 ### Compile both Rust programs
 
 ```bash
@@ -60,16 +62,18 @@ python3.12 -m venv .venv
 
 ## Run detection on a photo
 
-After the build and Python setup above, download the pretrained SAM and DINOv2 weights once. The [four trained keyframe checkpoints](demo/reference/README.md) are included. You can run this example on a CPU without the COCO or VOC datasets.
+After the build and Python setup above, download the pretrained SAM and DINOv2 weights once. The [reference model guide](demo/reference/README.md) describes the included files. The commands download the weights to `datasets/ore_explorer/weights/` by default and a [public sample photo](https://github.com/scikit-image/scikit-image/blob/v0.24.0/skimage/data/chelsea.png) to `results/` using curl. You can run this example on a CPU without the COCO or VOC datasets.
 
 ```bash
 .venv/bin/python pipeline/download_weights.py
-.venv/bin/python scripts/keyframe_demo.py demo/reference /path/to/photo.jpg results/photo --device cpu --top 3
+mkdir -p results
+curl -fL https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/chelsea.png -o results/chelsea.png
+.venv/bin/python scripts/keyframe_demo.py demo/reference results/chelsea.png results/photo --device cpu --top 3
 ```
 
-Replace `/path/to/photo.jpg` with a local RGB image. Use a new output directory for each run. For an NVIDIA GPU with a CUDA-enabled PyTorch build, replace `--device cpu` with `--device cuda`.
+To try another photo, pass its path instead of `results/chelsea.png` to the demo. Use a new output directory for each run. For an NVIDIA GPU with a CUDA-enabled PyTorch build, replace `--device cpu` with `--device cuda`.
 
-Open `results/photo/task1.jpg` through `task4.jpg` to compare the three highest-ranked detections after each task. The matching JSON files contain all detections after duplicate suppression, including labels, ranking scores and box coordinates.
+Open the generated images `results/photo/task1.jpg` through `results/photo/task4.jpg` to compare the three highest-ranked detections after each task. The matching JSON files contain all detections after duplicate suppression, including labels, ranking scores and box coordinates.
 
 ### Reproduce the experiments
 
@@ -101,7 +105,7 @@ Memory budgets charge two bytes per float across methods. The actual Rust checkp
 
 ## What happens when labels are wrong?
 
-[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. The study notes identify unreliable rows in the original promotion table.
+[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. Rerunning the crop sweeps requires a separate COCO feature cache that is excluded from the submission. The study notes identify unreliable rows in the original promotion table.
 
 ## Code map
 

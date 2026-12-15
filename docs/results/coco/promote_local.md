@@ -61,8 +61,4 @@
 | linear, joint | 153.4 (n=1) | 153.4 ± 0.0 (n=3) | 153.4 ± 0.0 (n=3) |
 | linear, task by task, no replay | 0.1 (n=1) | 0.1 ± 0.0 (n=3) | 0.1 ± 0.0 (n=3) |
 
-Files used:
-
-- ground truth: clean_s0.txt
-- k=20, budget 5: promote_k20_b5_s0.txt, promote_k20_b5_s1.txt, promote_k20_b5_s2.txt
-- k=40, budget 5: promote_k40_b5_s0.txt, promote_k40_b5_s1.txt, promote_k40_b5_s2.txt
+See the [study notes](README.md) for inputs, rerun commands and limitations.

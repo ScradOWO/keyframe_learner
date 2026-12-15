@@ -29,7 +29,7 @@ cargo test --manifest-path local_coco/Cargo.toml --release --locked --offline
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The sweeps need the original local COCO crop cache under `datasets/coco/feats`. Supply paired `.f32` and `.tsv` files for `train_gt`, `train_pos`, `train_bg`, `train_hneg`, `test_gt` and `test_bg`. Each row contains 768 little-endian float32 values. Its matching TSV row contains the numeric image ID, x, y, width, height and label. Object IDs run from 0 to 79 and background is 80. The learner withholds training images whose numeric ID ends in 1 for calibration. The precomputed features are external to Git.
+The sweeps need the original local COCO crop cache under `datasets/coco/feats`. Supply paired `.f32` and `.tsv` files for `train_gt`, `train_pos`, `train_bg`, `train_hneg`, `test_gt` and `test_bg`. Each row contains 768 little-endian float32 values. Its matching TSV row contains the numeric image ID, x, y, width, height and label. Object IDs run from 0 to 79 and background is 80. The learner withholds training images whose numeric ID ends in 1 for calibration. The submission excludes this cache and its original extraction pipeline. Only the optional rerun needs these inputs. The sweeps below create the files under `results/coco/`, including the clean log and feature copies used by the later commands.
 
 ```bash
 bash scripts/noise_local_sweep.sh datasets/coco/feats results/coco

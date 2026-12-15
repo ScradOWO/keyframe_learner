@@ -6,7 +6,7 @@ Use the [README](../README.md) for the tests and single-image demo. The commands
 
 ## Prepare the shared cache
 
-Use the public PASCAL VOC 2007 trainval and test archives, VOC 2012 trainval and MS COCO 2017 train, validation and instance annotations. Preserve the original directory names. The project includes the ORE ID lists. Full extraction needs a GPU and considerable local storage. It is unnecessary for the bundled demo.
+Use the public PASCAL VOC 2007 trainval and test archives, VOC 2012 trainval and MS COCO 2017 train, validation and instance annotations. Preserve the original directory names. The project includes the [ORE ID lists](../eval/splits/ore_m_owodb/). Supply the external data in the layout below. The commands generate the index, cache and run directories locally. Full extraction needs a GPU and considerable local storage. It is unnecessary for the bundled demo.
 
 ```text
 datasets/ore_explorer/data/raw/

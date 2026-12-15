@@ -2,8 +2,7 @@
 
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-29. CS 7170 Advanced Perception.
 
-The memory is a Rust crate in `memory/` (binary `kfmem`). It was adapted from `src/manifold.rs` on the earlier memory-study branch. Python reaches it through `baselines/keyframe.py`, so it is run, thresholded and scored
-exactly like the baselines (`docs/baselines.md`).
+The [Rust learner](../memory/src/lib.rs) builds as `kfmem`. The [Python adapter](../baselines/keyframe.py) runs it with the same thresholding and scoring procedure as the [baselines](baselines.md).
 
 ## What it stores
 

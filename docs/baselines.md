@@ -25,7 +25,7 @@ The [four-task study](reproduce.md) selects linear hyperparameters on task 1 onl
 
 ## What a task learns from
 
-Task t learns from the ground-truth boxes of its own 20 classes in the images of `t<t>_train.txt`. Test and calibration images
+Task t learns from the ground-truth boxes of its own 20 classes in the images of the [ORE training lists](../eval/splits/ore_m_owodb/) (`t1_train.txt` through `t4_train.txt`). Test and calibration images
 are excluded, and so are difficult or crowd boxes. Boxes of other classes in those images are never read
 (`data.learning_set`, with a test). Features are scaled to RMS 1 per row before any method sees them.
 
@@ -38,8 +38,7 @@ are excluded, and so are difficult or crowd boxes. Boxes of other classes in tho
 4. The confidence is a logistic of the distance to tau, scaled by the spread of the calibration scores.
 5. Class-wise NMS at IoU 0.5 runs per image (`--nms`, 1 disables it).
 
-`--objectness sam_iou|geom|feat|geom+feat` adds a class-agnostic filter before step 1 (`baselines/objectness.py`, option 2 of
-the background question). It is fit on task-1 training proposals, and its threshold keeps `--obj-keep` of the seen-class object
+`--objectness sam_iou|geom|feat|geom+feat` adds a class-agnostic filter before step 1 (`baselines/objectness.py`). It is fit on task-1 training proposals, and its threshold keeps `--obj-keep` of the seen-class object
 proposals on calibration images. `baselines/objectness_study.py` measures how well each signal separates objects from
 background on calibration images. `--obj-alpha 0,0.25,...` also mixes objectness into each detection's confidence
 (confidence^(1-alpha) times objectness^alpha) and evaluates every alpha on calibration images too (`cal_known_map50`), so alpha
