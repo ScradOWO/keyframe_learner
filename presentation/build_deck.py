@@ -479,7 +479,7 @@ def build(tmp):
     # ---------------------------------------------------------------------------------------------------------------
     slide(8, "Comparison with published detectors")
     text([40, 80, 880, 36],
-         "We used the M-OWODB splits and ORE evaluator. Published systems train detectors with different backbones and boxes. We classify fixed SAM boxes using frozen DINOv2 features.", size=13)
+         "Same M-OWODB split and ORE evaluator for every row. Stage 1 mAP50 is measured after learning the first 20 classes. Stage 4 mAP50 is measured after learning all 80 classes, over all 80.", size=13)
     table([40, 124, 600, 250],
           [["Detector", "How it is built", "Stage 1 mAP50", "Stage 4 mAP50", "Unknown recall, stage 1/2/3"],
            ["ORE without EBUI", "trained Faster R-CNN", "56.0", "25.3", "4.9 / 2.9 / 3.9"],
@@ -496,8 +496,8 @@ def build(tmp):
         row = results[key]
         matched.append([name, f"{float(row['T1_u_recall']):.1f}%", f"{float(row['T1_unknown_ap50']):.2f}"])
     table([656, 174, 264, 200], matched, [111, 80, 73], size=12, shade_rows=(1, 2))
-    text([40, 390, 880, 44], "All four published detectors score higher on known classes. K=768 finds more unknown objects than ORE and OW-DETR, but other classifiers using the same boxes also find many of them.", size=13, bold=True)
-    text([40, 442, 880, 54], "Recall measures the share of unseen objects found and labeled unknown. Unknown AP50 also penalizes false positives. These comparisons cannot isolate SAM’s contribution. DINOv2 may have seen these classes during pretraining.", size=12)
+    text([40, 390, 880, 44], "Published detectors score higher on known classes because they train their own boxes and features end to end. We keep SAM\u2019s boxes and DINOv2\u2019s features frozen and learn only the memory.", size=13, bold=True)
+    text([40, 442, 880, 54], "K=768 finds more unknown objects than ORE and OW-DETR, but other classifiers using the same boxes also find many. Recall measures the share of unseen objects found and labeled unknown. Unknown AP50 also penalizes false positives. These comparisons cannot isolate SAM’s contribution. DINOv2 may have seen these classes during pretraining.", size=12)
     notes("DARSHAN · 7:15–8:25 (about 1 minute 10 seconds)\n\n"
           "This is how we compare with published results on the same benchmark: four standard open-world "
           "detectors, scored with the published split. We used the ORE evaluator for our runs.\n\n"
