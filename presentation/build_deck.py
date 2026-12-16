@@ -479,7 +479,7 @@ def build(tmp):
     # ---------------------------------------------------------------------------------------------------------------
     slide(8, "Comparison with published detectors")
     text([40, 80, 880, 36],
-         "Same M-OWODB split and ORE evaluator for every row. Stage 1 mAP50 is measured after learning the first 20 classes. Stage 4 mAP50 is measured after learning all 80 classes, over all 80.", size=13)
+         "Same M-OWODB split and ORE evaluator for every row. Stage 1: only the 20 PASCAL VOC classes are learned, the other 60 are unknown, mAP50 is over the 20. Stage 4: all 80 classes are learned (slide 3), mAP50 is over all 80.", size=13)
     table([40, 124, 600, 250],
           [["Detector", "How it is built", "Stage 1 mAP50", "Stage 4 mAP50", "Unknown recall, stage 1/2/3"],
            ["ORE without EBUI", "trained Faster R-CNN", "56.0", "25.3", "4.9 / 2.9 / 3.9"],
