@@ -1,0 +1,2 @@
+setting,test_images,proposals,proposals_per_image,proposal_recall_iou50_pct,proposal_recall_iou70_pct,proposals_matching_gt_iou50_pct
+stats,2000,190204,95.102,63.364280478866355,52.711947226972875,8.939349330192845
