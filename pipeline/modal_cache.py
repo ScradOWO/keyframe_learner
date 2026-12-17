@@ -1,6 +1,7 @@
 """Snapshot the pilot and import only validated Modal checkpoints, under the local full-test lock.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import argparse
 import fcntl
 import json

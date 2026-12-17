@@ -14,6 +14,7 @@ order to keep learning or predicting as a dict of named parts. `count_bytes` tur
 
 Frozen encoder weights (DINOv2, SAM) are shared by every method and not counted; the report says so.
 """
+
 from dataclasses import dataclass
 
 import numpy as np
@@ -24,12 +25,14 @@ FLOAT_BYTES = 2  # f16 storage for every float a method keeps
 @dataclass(frozen=True)
 class Floats:
     """n floats stored at FLOAT_BYTES each, when the caller has a count and no array."""
+
     n: int
 
 
 @dataclass(frozen=True)
 class Ints:
     """n integers of `width` bytes each."""
+
     n: int
     width: int = 4
 
@@ -50,6 +53,7 @@ def count_bytes(parts, float_bytes=FLOAT_BYTES):
 
 
 # --- Standard parts for the baselines, so each method states its storage the same way ----------------------------------
+
 
 def knn_parts(n_examples, d=768):
     """1-NN keeps every training example and its label."""
@@ -76,16 +80,23 @@ def replay_parts(n_classes, n_exemplars, d=768):
     return {"head": linear_head_parts(n_classes, d), "exemplars": knn_parts(n_exemplars, d)}
 
 
-def keyframe_parts(n_keyframes, d, r, n_deltas=0, shared_basis_dim=None, n_directions=None, delta_floats=None):
+def keyframe_parts(
+    n_keyframes, d, r, n_deltas=0, shared_basis_dim=None, n_directions=None, delta_floats=None
+):
     """Keyframe memory. Per keyframe: anchor (d), r directions (r*d), r variances, residual variance, label, rank and membership count.
     P-frame deltas are r numbers each; pass n_deltas=0 for the memory after deltas are dropped (what inference needs).
     With a shared PCA object space of dimension K, pass d=K and shared_basis_dim=K_full_dim * K for the basis once.
     When keyframes have different numbers of directions, pass the exact totals: n_directions (summed over keyframes)
     and delta_floats (coefficients summed over all compressed members); r is then ignored."""
     dirs = n_keyframes * r if n_directions is None else n_directions
-    parts = {"anchors": Floats(n_keyframes * d), "directions": Floats(dirs * d),
-             "variances": Floats(n_keyframes + dirs), "labels": Ints(n_keyframes, 1),
-             "ranks": Ints(n_keyframes, 4), "members": Ints(n_keyframes, 8)}
+    parts = {
+        "anchors": Floats(n_keyframes * d),
+        "directions": Floats(dirs * d),
+        "variances": Floats(n_keyframes + dirs),
+        "labels": Ints(n_keyframes, 1),
+        "ranks": Ints(n_keyframes, 4),
+        "members": Ints(n_keyframes, 8),
+    }
     deltas = n_deltas * r if delta_floats is None else delta_floats
     if deltas:
         parts["deltas"] = Floats(deltas)

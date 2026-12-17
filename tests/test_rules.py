@@ -1,5 +1,6 @@
 """Tests for the unknown-threshold rules (baselines/rules.py) and the novelty-margin detections.
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-30. CS 7170 Advanced Perception."""
+
 import os
 import sys
 import tempfile

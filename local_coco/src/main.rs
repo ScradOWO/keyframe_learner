@@ -1,6 +1,7 @@
 //! Atharva Keskar, Romit Basak, Darshan Kedari · 2026-12-15 · CS 7170 Advanced Perception
-//! COCO crop study extracted from src/manifold.rs at f348956.
-//! Retain the original shuffle, screen, sleep and KFM1 export, separate from kfmem.
+//! Train the COCO crop classifier on four tasks and write a KFM1 checkpoint after each task.
+//! Set KF_FEATS to a working copy of the crops. With screen=audit, the learner also records
+//! suspected label errors in screen_flags.tsv for the review experiment.
 use std::time::Instant;
 
 struct Sample {
@@ -54,8 +55,8 @@ struct Kf {
     logdet: f32,         // sum ln lam + (d - r) ln s2, cached
     raw: Vec<Vec<f32>>,  // members not yet compressed
     coef: Vec<Vec<f32>>, // compressed P-frames: r numbers each, relative to (mu, u); may be fewer than cnt or dropped
-    cnt: usize,          // compressed members: the frozen count scoring uses, kept when coefficients are discarded
-    gate: f32,           // spawn threshold in bits
+    cnt: usize, // compressed members: the frozen count scoring uses, kept when coefficients are discarded
+    gate: f32,  // spawn threshold in bits
     next_fit: usize,
     mu_sq: f32, // |mu|^2 and u_k . mu, cached for the sparse (fly code) path
     umu: Vec<f32>,
@@ -105,7 +106,8 @@ impl Kf {
     }
     /// Same as `bits` for a binary input given by its ON units, in O(k r) instead of O(d r).
     fn bits_idx(&self, h: &[u32]) -> f32 {
-        let mut res = h.len() as f32 + self.mu_sq - 2.0 * h.iter().map(|&i| self.mu[i as usize]).sum::<f32>();
+        let mut res =
+            h.len() as f32 + self.mu_sq - 2.0 * h.iter().map(|&i| self.mu[i as usize]).sum::<f32>();
         let mut quad = 0.0;
         for ((u, l), um) in self.u.iter().zip(&self.lam).zip(&self.umu) {
             let c = h.iter().map(|&i| u[i as usize]).sum::<f32>() - um;
@@ -123,7 +125,11 @@ impl Kf {
         }
         let mut quad = 0.0;
         for (u, l) in self.u.iter().zip(&self.lam) {
-            let c: f32 = u.iter().zip(x.iter().zip(&self.mu)).map(|(u, (a, b))| u * (a - b)).sum();
+            let c: f32 = u
+                .iter()
+                .zip(x.iter().zip(&self.mu))
+                .map(|(u, (a, b))| u * (a - b))
+                .sum();
             res -= c * c;
             quad += c * c / l;
         }
@@ -135,7 +141,11 @@ impl Kf {
             self.cnt == 0,
             "frozen keyframes are never refit; their coefficients may be partial"
         );
-        let mut p: Vec<Vec<f32>> = self.coef.iter().map(|c| rebuild(&self.mu, &self.u, c)).collect();
+        let mut p: Vec<Vec<f32>> = self
+            .coef
+            .iter()
+            .map(|c| rebuild(&self.mu, &self.u, c))
+            .collect();
         p.extend(self.raw.iter().cloned());
         p
     }
@@ -157,7 +167,12 @@ fn rebuild(mu: &[f32], u: &[Vec<f32>], c: &[f32]) -> Vec<f32> {
 fn dot8(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0f32; 8];
     let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
-    let tail: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    let tail: f32 = ca
+        .remainder()
+        .iter()
+        .zip(cb.remainder())
+        .map(|(x, y)| x * y)
+        .sum();
     for (x, y) in ca.zip(cb) {
         for i in 0..8 {
             acc[i] += x[i] * y[i];
@@ -178,7 +193,10 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
     for p in &pts {
         mu.iter_mut().zip(p).for_each(|(m, v)| *m += v / n as f32);
     }
-    let del: Vec<Vec<f32>> = pts.iter().map(|p| p.iter().zip(&mu).map(|(a, b)| a - b).collect()).collect();
+    let del: Vec<Vec<f32>> = pts
+        .iter()
+        .map(|p| p.iter().zip(&mu).map(|(a, b)| a - b).collect())
+        .collect();
     let tot: f32 = del.iter().map(|v| dot(v, v)).sum::<f32>() / n as f32;
     let r = r.min(n / 10).min(d.saturating_sub(1)); // keep residual dimensions and at least ~10 members per direction
     let mut q: Vec<Vec<f32>> = (0..r)
@@ -216,7 +234,8 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
     // variance along fitted directions and understates it off them, so held-out points look far costlier than members.
     let (b, v) = (shrink / (n as f32 + shrink), tot / d as f32);
     let s2 = ((1.0 - b) * s2 + b * v).max(1e-4);
-    lam.iter_mut().for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
+    lam.iter_mut()
+        .for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
     let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
     let mut k = Kf {
         label,
@@ -247,7 +266,8 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
 /// (-log2 of its share of the `n_label` points, as scoring charges) + q bits per stored float (anchor + directions).
 fn total_bits(k: &Kf, q: f32, n_label: usize) -> f64 {
     let n = k.n() as f64;
-    k.points().iter().map(|p| k.bits(p) as f64).sum::<f64>() - n * (n / n_label.max(1) as f64).log2()
+    k.points().iter().map(|p| k.bits(p) as f64).sum::<f64>()
+        - n * (n / n_label.max(1) as f64).log2()
         + q as f64 * (k.mu.len() * (1 + k.u.len())) as f64
 }
 
@@ -267,7 +287,12 @@ fn split_patch(k: &Kf, cfg: Cfg, n_label: usize, rng: &mut Rng) -> Option<(Kf, K
     for _ in 0..10 {
         side = pts.iter().map(|p| d2(p, &cb) < d2(p, &ca)).collect();
         let mean = |want: bool| -> Option<Vec<f32>> {
-            let m: Vec<&Vec<f32>> = pts.iter().zip(&side).filter(|(_, s)| **s == want).map(|(p, _)| p).collect();
+            let m: Vec<&Vec<f32>> = pts
+                .iter()
+                .zip(&side)
+                .filter(|(_, s)| **s == want)
+                .map(|(p, _)| p)
+                .collect();
             (!m.is_empty()).then(|| {
                 (0..m[0].len())
                     .map(|d| m.iter().map(|p| p[d]).sum::<f32>() / m.len() as f32)
@@ -283,9 +308,25 @@ fn split_patch(k: &Kf, cfg: Cfg, n_label: usize, rng: &mut Rng) -> Option<(Kf, K
     if pa.len() < YOUNG || pb.len() < YOUNG {
         return None;
     }
-    let x = fit(k.label, pa.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, cfg.shrink, rng);
-    let y = fit(k.label, pb.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, cfg.shrink, rng);
-    (total_bits(&x, cfg.q, n_label) + total_bits(&y, cfg.q, n_label) < total_bits(k, cfg.q, n_label)).then_some((x, y))
+    let x = fit(
+        k.label,
+        pa.into_iter().map(|p| p.0).collect(),
+        cfg.r,
+        cfg.z,
+        cfg.shrink,
+        rng,
+    );
+    let y = fit(
+        k.label,
+        pb.into_iter().map(|p| p.0).collect(),
+        cfg.r,
+        cfg.z,
+        cfg.shrink,
+        rng,
+    );
+    (total_bits(&x, cfg.q, n_label) + total_bits(&y, cfg.q, n_label)
+        < total_bits(k, cfg.q, n_label))
+    .then_some((x, y))
 }
 
 /// Reconstruction of compressed training episodes, as relative squared error |x - rebuilt|^2 / |x|^2 summed over
@@ -304,7 +345,11 @@ impl Rec {
     /// Combine per-label reconstruction totals.
     fn add(&mut self, o: Rec) {
         (self.n, self.kept) = (self.n + o.n, self.kept + o.kept);
-        (self.anchor, self.delta, self.sel) = (self.anchor + o.anchor, self.delta + o.delta, self.sel + o.sel);
+        (self.anchor, self.delta, self.sel) = (
+            self.anchor + o.anchor,
+            self.delta + o.delta,
+            self.sel + o.sel,
+        );
     }
 }
 
@@ -375,7 +420,12 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64, retain: Option<f32>) -> (Vec<K
                     .filter(|&b| b != a)
                     .map(|b| {
                         (
-                            kfs[a].mu.iter().zip(&kfs[b].mu).map(|(x, y)| (x - y) * (x - y)).sum::<f32>(),
+                            kfs[a]
+                                .mu
+                                .iter()
+                                .zip(&kfs[b].mu)
+                                .map(|(x, y)| (x - y) * (x - y))
+                                .sum::<f32>(),
                             a.min(b),
                             a.max(b),
                         )
@@ -395,7 +445,9 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64, retain: Option<f32>) -> (Vec<K
             let mut pts = kfs[a].points();
             pts.extend(kfs[b].points());
             let m = fit(kfs[a].label, pts, cfg.r, cfg.z, cfg.shrink, &mut rng);
-            if total_bits(&m, cfg.q, n_label) < total_bits(&kfs[a], cfg.q, n_label) + total_bits(&kfs[b], cfg.q, n_label) {
+            if total_bits(&m, cfg.q, n_label)
+                < total_bits(&kfs[a], cfg.q, n_label) + total_bits(&kfs[b], cfg.q, n_label)
+            {
                 done[a] = true;
                 done[b] = true;
                 out.push(m);
@@ -420,7 +472,12 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, seed: u64, retain: Option<f32>) -> (Vec<K
         for p in &raw {
             let c: Vec<f32> =
                 k.u.iter()
-                    .map(|u| u.iter().zip(p.iter().zip(&k.mu)).map(|(u, (a, b))| u * (a - b)).sum())
+                    .map(|u| {
+                        u.iter()
+                            .zip(p.iter().zip(&k.mu))
+                            .map(|(u, (a, b))| u * (a - b))
+                            .sum()
+                    })
                     .collect();
             let nx = dot(p, p).max(1e-6) as f64;
             let ea = d2(p, &k.mu) as f64 / nx;
@@ -454,13 +511,13 @@ pub enum ScreenAction {
     Relabel, // learn the row under the label the memory prefers
 }
 
-/// Learn-time label screen (`manifold coco inc screen=audit|drop|relabel [margin=B] [warm=N] [ownz=Z]`): before a row joins its
+/// Learn-time label screen (`coco-inc screen=audit|drop|relabel [margin=B] [warm=N] [ownz=Z]`): before a row joins its
 /// label, ask whether the memory as it stands explains the row more cheaply under some other label.
 #[derive(Clone, Copy, Debug)]
 pub struct Screen {
-    pub margin: f32,        // bits the best other label must save over the claimed label before the row is questioned
-    pub warm: usize,        // the claimed label must already hold this many rows; fewer and its keyframes say too little
-    pub ignore: usize,      // a label never screened and never suggested (background)
+    pub margin: f32, // bits the best other label must save over the claimed label before the row is questioned
+    pub warm: usize, // the claimed label must already hold this many rows; fewer and its keyframes say too little
+    pub ignore: usize, // a label never screened and never suggested (background)
     pub own_z: Option<f32>, // also require the row to be an outlier for its claimed label: its bits above that label's running mean by this many sd
     pub action: ScreenAction,
 }
@@ -485,11 +542,11 @@ pub struct Mem {
     pub iframes: usize,
     pub pframes: usize,
     rng: Rng,
-    pub sparse: bool,                // inputs are binary fly codes: score over their ON units only
-    pub retain: Option<f32>,         // selective episodic retention at sleep (see sleep_label); None = keep every P-frame
-    pub rec: Rec,                    // reconstruction of every compressed episode
-    pub screen: Option<Screen>,      // learn-time label screen used by `learn_screened`; None = learn every row as labelled
-    pub screened: Vec<Screened>,     // every row the screen compared, in learning order
+    pub sparse: bool, // inputs are binary fly codes: score over their ON units only
+    pub retain: Option<f32>, // selective episodic retention at sleep (see sleep_label); None = keep every P-frame
+    pub rec: Rec,            // reconstruction of every compressed episode
+    pub screen: Option<Screen>, // learn-time label screen used by `learn_screened`; None = learn every row as labelled
+    pub screened: Vec<Screened>, // every row the screen compared, in learning order
     own_stats: Vec<(f64, f64, f64)>, // per label: count, mean and sum of squared deviations of the bits its learned rows cost on arrival
 }
 
@@ -520,9 +577,11 @@ impl Mem {
     /// Per-input values shared by every keyframe's score: ON units (sparse inputs) and |x|^2.
     fn on(&self, x: &[f32]) -> Inp {
         Inp {
-            h: self
-                .sparse
-                .then(|| (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect()),
+            h: self.sparse.then(|| {
+                (0..x.len() as u32)
+                    .filter(|&i| x[i as usize] > 0.5)
+                    .collect()
+            }),
             xx: dot8(x, x),
         }
     }
@@ -584,7 +643,12 @@ impl Mem {
                 // isotropic variance for new keyframes, from fitted ones only: a young keyframe's anchor is its first
                 // sample, so its spread around it is about twice the true variance
                 if k.n() >= YOUNG {
-                    let dv = x.iter().zip(&k.mu).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / x.len() as f32;
+                    let dv = x
+                        .iter()
+                        .zip(&k.mu)
+                        .map(|(a, b)| (a - b) * (a - b))
+                        .sum::<f32>()
+                        / x.len() as f32;
                     let (m, c) = self.s2_young;
                     self.s2_young = (m + (dv - m) / (c + 1) as f32, c + 1);
                 }
@@ -593,7 +657,14 @@ impl Mem {
                 if self.kfs[j].n() >= self.kfs[j].next_fit {
                     let k = self.kfs.swap_remove(j);
                     let pts = k.points();
-                    let f = fit(k.label, pts, self.cfg.r, self.cfg.z, self.cfg.shrink, &mut self.rng);
+                    let f = fit(
+                        k.label,
+                        pts,
+                        self.cfg.r,
+                        self.cfg.z,
+                        self.cfg.shrink,
+                        &mut self.rng,
+                    );
                     self.kfs.push(f);
                 }
                 return;
@@ -613,7 +684,8 @@ impl Mem {
     /// `Some((other label, bits under the claimed label minus bits under the other))`; `None` when the claimed label is
     /// ignored or holds fewer than `warm` rows, or when the claimed label or every other label has no keyframe.
     pub fn compare(&self, x: &[f32], label: usize, s: &Screen) -> Option<(usize, f32)> {
-        self.compare_full(x, label, s).map(|(other, saved, _)| (other, saved))
+        self.compare_full(x, label, s)
+            .map(|(other, saved, _)| (other, saved))
     }
 
     /// `compare`, also giving the bits under the claimed label.
@@ -705,12 +777,15 @@ impl Mem {
         let cfg = self.cfg;
         // Compressed keyframes stay frozen (learn never adds to them): points rebuilt from coefficients lie on the
         // patch exactly, so a refit would shrink s2 to its floor and make every real input look surprising.
-        let (frozen, old): (Vec<Kf>, Vec<Kf>) = std::mem::take(&mut self.kfs).into_iter().partition(|k| k.raw.is_empty());
+        let (frozen, old): (Vec<Kf>, Vec<Kf>) = std::mem::take(&mut self.kfs)
+            .into_iter()
+            .partition(|k| k.raw.is_empty());
         let mut groups: std::collections::BTreeMap<usize, Vec<Kf>> = Default::default();
         for k in old {
             groups.entry(k.label).or_default().push(k);
         }
-        let jobs: Vec<(Vec<Kf>, u64)> = groups.into_values().map(|g| (g, self.rng.next())).collect();
+        let jobs: Vec<(Vec<Kf>, u64)> =
+            groups.into_values().map(|g| (g, self.rng.next())).collect();
         let retain = self.retain;
         let done: Vec<(Vec<Kf>, usize, Rec)> = std::thread::scope(|sc| {
             let hs: Vec<_> = jobs
@@ -743,8 +818,8 @@ fn feats_dir() -> String {
 }
 const BG: usize = 80;
 
-/// Rows of a feature file written by scripts/coco_feats.py, L2-normalized and scaled by sqrt(D)
-/// (unit-variance-ish dims, so the s2 floor of 1e-4 stays far below real residuals).
+/// Load a nonempty crop split from matching .f32 features and .tsv labels.
+/// Scaling each vector to norm sqrt(D) keeps the variance floor small relative to the residuals.
 fn coco_read(name: &str) -> Vec<Sample> {
     let rows = read_split(&feats_dir(), name).unwrap_or_else(|e| panic!("{e}"));
     assert!(!rows.is_empty(), "{name}: no rows");
@@ -754,8 +829,10 @@ fn coco_read(name: &str) -> Vec<Sample> {
 /// coco_read for any directory (trailing '/' optional). A zero-byte .f32/.tsv pair is a valid empty split.
 fn read_split(dir: &str, name: &str) -> Result<Vec<Sample>, String> {
     let dir = format!("{}/", dir.trim_end_matches('/'));
-    let raw = std::fs::read(format!("{dir}{name}.f32")).map_err(|e| format!("{dir}{name}.f32: {e}"))?;
-    let tsv = std::fs::read_to_string(format!("{dir}{name}.tsv")).map_err(|e| format!("{dir}{name}.tsv: {e}"))?;
+    let raw =
+        std::fs::read(format!("{dir}{name}.f32")).map_err(|e| format!("{dir}{name}.f32: {e}"))?;
+    let tsv = std::fs::read_to_string(format!("{dir}{name}.tsv"))
+        .map_err(|e| format!("{dir}{name}.tsv: {e}"))?;
     let rows: Vec<&str> = tsv.lines().collect();
     if rows.is_empty() {
         return if raw.is_empty() {
@@ -786,7 +863,9 @@ fn read_split(dir: &str, name: &str) -> Result<Vec<Sample>, String> {
                 .and_then(|l| l.parse().ok())
                 .ok_or_else(|| format!("{name}: row {i} has no integer label"))?;
             if label < 0 {
-                return Err(format!("{name}: unlabelled rows (proposals) are not training data"));
+                return Err(format!(
+                    "{name}: unlabelled rows (proposals) are not training data"
+                ));
             }
             Ok(Sample {
                 px,
@@ -817,7 +896,11 @@ fn coco_learn_screened(
     m.screen = screen;
     let mut rng = Rng::new(seed ^ 0xC0C0);
     for (i, t) in tasks.iter().enumerate() {
-        let mut g: Vec<(usize, &Sample)> = train.iter().enumerate().filter(|(_, s)| t.contains(&s.label)).collect();
+        let mut g: Vec<(usize, &Sample)> = train
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| t.contains(&s.label))
+            .collect();
         for i in (1..g.len()).rev() {
             g.swap(i, rng.below(i + 1));
         }
@@ -861,23 +944,33 @@ fn main() {
     // class-incremental run for scripts/cil_baselines.py: one memory learns 4 tasks of 20 classes in order
     // (background in task 1) and is exported after each task
     let tasks: Vec<Vec<usize>> = (0..4)
-        .map(|i| (i * 20..(i + 1) * 20).chain((i == 0).then_some(BG)).collect())
+        .map(|i| {
+            (i * 20..(i + 1) * 20)
+                .chain((i == 0).then_some(BG))
+                .collect()
+        })
         .collect();
     // `screen=audit|drop|relabel` (with `margin=` bits, `warm=` rows and optionally `ownz=` sd): the learn-time label screen. Every row it
     // could compare goes to screen_flags.tsv (row = index in the training rows read above), so scripts/screen_report.py
     // can score any margin from one audit run.
-    let screen = args.iter().find_map(|a| a.strip_prefix("screen=")).map(|mode| Screen {
-        margin: kv("margin", 0.0),
-        warm: kv("warm", YOUNG as f32) as usize,
-        ignore: BG,
-        own_z: args.iter().any(|a| a.starts_with("ownz=")).then(|| kv("ownz", 0.0)),
-        action: match mode {
-            "audit" => ScreenAction::Audit,
-            "drop" => ScreenAction::Drop,
-            "relabel" => ScreenAction::Relabel,
-            _ => panic!("screen= takes audit, drop or relabel"),
-        },
-    });
+    let screen = args
+        .iter()
+        .find_map(|a| a.strip_prefix("screen="))
+        .map(|mode| Screen {
+            margin: kv("margin", 0.0),
+            warm: kv("warm", YOUNG as f32) as usize,
+            ignore: BG,
+            own_z: args
+                .iter()
+                .any(|a| a.starts_with("ownz="))
+                .then(|| kv("ownz", 0.0)),
+            action: match mode {
+                "audit" => ScreenAction::Audit,
+                "drop" => ScreenAction::Drop,
+                "relabel" => ScreenAction::Relabel,
+                _ => panic!("screen= takes audit, drop or relabel"),
+            },
+        });
     let m = coco_learn_screened(cfg, &train, &tasks, 1, screen, |i, m| {
         let path = format!("{dir}memory_inc{}.bin", i + 1);
         m.export(&path).expect("export");
@@ -919,12 +1012,19 @@ mod tests {
     /// Compare the cached and dense scores.
     fn fast_bits_match_dense() {
         let mut rng = Rng::new(3);
-        let v = |rng: &mut Rng| -> Vec<f32> { (0..300).map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32).collect() };
+        let v = |rng: &mut Rng| -> Vec<f32> {
+            (0..300)
+                .map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32)
+                .collect()
+        };
         let pts: Vec<Vec<f32>> = (0..80).map(|_| v(&mut rng)).collect();
         let k = fit(0, pts, 6, 1.0, 0.0, &mut rng);
         for _ in 0..5 {
             let x = v(&mut rng);
-            assert!((k.bits(&x) - k.bits_fast(&x, dot8(&x, &x))).abs() < 1e-3 * k.bits(&x).abs().max(1.0));
+            assert!(
+                (k.bits(&x) - k.bits_fast(&x, dot8(&x, &x))).abs()
+                    < 1e-3 * k.bits(&x).abs().max(1.0)
+            );
         }
     }
 
@@ -932,12 +1032,18 @@ mod tests {
     /// Compare binary input scoring with dense scoring.
     fn sparse_bits_match_dense() {
         let mut rng = Rng::new(7);
-        let code = |rng: &mut Rng| -> Vec<f32> { (0..512).map(|_| if rng.below(8) == 0 { 1.0 } else { 0.0 }).collect() };
+        let code = |rng: &mut Rng| -> Vec<f32> {
+            (0..512)
+                .map(|_| if rng.below(8) == 0 { 1.0 } else { 0.0 })
+                .collect()
+        };
         let pts: Vec<Vec<f32>> = (0..60).map(|_| code(&mut rng)).collect();
         let k = fit(0, pts, 4, 1.0, 0.0, &mut rng);
         for _ in 0..5 {
             let x = code(&mut rng);
-            let h: Vec<u32> = (0..x.len() as u32).filter(|&i| x[i as usize] > 0.5).collect();
+            let h: Vec<u32> = (0..x.len() as u32)
+                .filter(|&i| x[i as usize] > 0.5)
+                .collect();
             assert!((k.bits(&x) - k.bits_idx(&h)).abs() < 1e-2 * k.bits(&x).abs().max(1.0));
         }
     }
@@ -952,7 +1058,10 @@ mod tests {
     /// Draw a compact group around a selected axis.
     fn blob(rng: &mut Rng, axis: usize) -> Vec<f32> {
         (0..16)
-            .map(|i| 0.2 * ((rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5) + if i == axis { 3.0 } else { 0.0 })
+            .map(|i| {
+                0.2 * ((rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5)
+                    + if i == axis { 3.0 } else { 0.0 }
+            })
             .collect()
     }
 
@@ -1087,7 +1196,10 @@ mod tests {
         m.learn_screened(&x, 1, 1);
         let f = m.screened.last().unwrap();
         assert!(f.own_z > 2.0 && f.flagged, "own_z {}", f.own_z);
-        m.screen = Some(Screen { own_z: Some(1e9), ..s });
+        m.screen = Some(Screen {
+            own_z: Some(1e9),
+            ..s
+        });
         let x = blob(&mut rng, 0);
         m.learn_screened(&x, 1, 2);
         assert!(!m.screened.last().unwrap().flagged);

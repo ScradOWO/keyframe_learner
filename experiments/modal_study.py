@@ -1,6 +1,7 @@
 """Evaluate the ORE test set with pilot or full Explorer training on separate Modal volumes.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import json
 import sys
 import time
@@ -12,11 +13,28 @@ app = modal.App("keyframe-ore-test")
 volume = modal.Volume.from_name("keyframe-ore-test-v1")
 data = Path("/data")
 mount = {str(data): volume}
-image = (modal.Image.debian_slim(python_version="3.12")
-         .uv_pip_install("torch==2.15.0", "torchvision==0.29.2", "transformers==5.23.0",
-                         "numpy==2.5.5", "pillow==13.0.0", "pycocotools==2.0.11", "tqdm")
-         .env({"KF_ROOT": str(data), "HF_HUB_DISABLE_XET": "1", "OMP_NUM_THREADS": "2",
-               "OPENBLAS_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "PYTHONUNBUFFERED": "1"}))
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .uv_pip_install(
+        "torch==2.15.0",
+        "torchvision==0.29.2",
+        "transformers==5.23.0",
+        "numpy==2.5.5",
+        "pillow==13.0.0",
+        "pycocotools==2.0.11",
+        "tqdm",
+    )
+    .env(
+        {
+            "KF_ROOT": str(data),
+            "HF_HUB_DISABLE_XET": "1",
+            "OMP_NUM_THREADS": "2",
+            "OPENBLAS_NUM_THREADS": "2",
+            "MKL_NUM_THREADS": "2",
+            "PYTHONUNBUFFERED": "1",
+        }
+    )
+)
 if modal.is_local():
     root = Path(__file__).resolve().parents[1]
     for name in ("common.py", "extract.py", "colab_worker.py"):
@@ -36,9 +54,14 @@ def stage():
     sys.path.insert(0, "/work/pipeline")
     from colab_worker import REVISIONS, images
     from huggingface_hub import snapshot_download
+
     for model, revision in REVISIONS.items():
-        snapshot_download(model, revision=revision, local_dir=data / "weights" / model.split("/")[-1],
-                          allow_patterns=["config.json", "preprocessor_config.json", "model.safetensors"])
+        snapshot_download(
+            model,
+            revision=revision,
+            local_dir=data / "weights" / model.split("/")[-1],
+            allow_patterns=["config.json", "preprocessor_config.json", "model.safetensors"],
+        )
     volume.commit()
     records = [r for _, r in jobs()]
     for source in sorted({r["source"] for r in records}):
@@ -50,9 +73,10 @@ def stage():
 def batches():
     """Mix both sources deterministically and preserve batch identity across restarts."""
     import random
+
     records = jobs()
     random.Random(0).shuffle(records)
-    return [records[i:i + 25] for i in range(0, len(records), 25)]
+    return [records[i : i + 25] for i in range(0, len(records), 25)]
 
 
 def part(batch):
@@ -60,11 +84,21 @@ def part(batch):
     return data / "parts" / f"keyframe-{batch[0][0]}-{batch[-1][0]}.zip"
 
 
-@app.function(image=image, volumes=mount, gpu="H100", cpu=(2, 4), memory=(8192, 16384),
-              max_containers=10, timeout=1500, retries=0, scaledown_window=2)
+@app.function(
+    image=image,
+    volumes=mount,
+    gpu="H100",
+    cpu=(2, 4),
+    memory=(8192, 16384),
+    max_containers=10,
+    timeout=1500,
+    retries=0,
+    scaledown_window=2,
+)
 def extract_batches(worker: int = -1, deadline: int = 0):
     """Run the first checkpoint as a benchmark, or one disjoint slice of the remaining batches."""
     import shutil
+
     started = time.monotonic()
     sys.path.insert(0, "/work/pipeline")
     import extract
@@ -91,7 +125,7 @@ def extract_batches(worker: int = -1, deadline: int = 0):
     gen, dino = extract.load_models("cuda", False)
     ready = time.monotonic()
     count = 0
-    dino_time = 0.
+    dino_time = 0.0
     for batch in work:
         if time.time() > deadline:
             raise TimeoutError("Reached the compute allowance. Completed checkpoints are saved.")
@@ -99,11 +133,13 @@ def extract_batches(worker: int = -1, deadline: int = 0):
             rows, features, masks, mismatch, _, timing = extract.process_shard([rec], gen, dino, "cuda")
             if mismatch:
                 raise ValueError(f"Image size mismatch for {rec['id']}")
-            extract.write_shard(str(folder / key), rows, features, masks, {"ids": [rec["id"]], "rows": len(rows)})
+            extract.write_shard(
+                str(folder / key), rows, features, masks, {"ids": [rec["id"]], "rows": len(rows)}
+            )
             count += 1
             dino_time += timing
             if worker == -1 and count % 5 == 0:
-                print(f"Sample {count}/{total} | {(time.monotonic()-ready)/count:.2f} s/image")
+                print(f"Sample {count}/{total} | {(time.monotonic() - ready) / count:.2f} s/image")
         # Publish only an atomic, complete archive to the shared volume.
         path = checkpoint(folder, [key for key, _ in batch])
         dest = part(batch)
@@ -113,8 +149,10 @@ def extract_batches(worker: int = -1, deadline: int = 0):
         tmp.replace(dest)
         volume.commit()
         rate = (time.monotonic() - ready) / count
-        print(f"Worker {worker} | saved {count}/{total} | {rate:.2f} s/image | DINO {dino_time/count:.2f} s/image "
-              f"| ETA {rate*(total-count)/60:.1f} min | elapsed {time.monotonic()-started:.1f}s")
+        print(
+            f"Worker {worker} | saved {count}/{total} | {rate:.2f} s/image | DINO {dino_time / count:.2f} s/image "
+            f"| ETA {rate * (total - count) / 60:.1f} min | elapsed {time.monotonic() - started:.1f}s"
+        )
     return count
 
 
@@ -139,12 +177,24 @@ def extend():
 eval_image = image
 if modal.is_local():
     for name in (
-        "baselines/data.py", "baselines/detect.py", "baselines/keyframe.py", "baselines/methods.py",
-        "baselines/objectness.py", "baselines/rules.py", "baselines/run_baselines.py",
-        "eval/bytes.py", "eval/runlog.py", "eval/owod_eval.py", "eval/ore_ref/pascal_voc_evaluation.py",
-        "eval/splits/ore_m_owodb/all_task_test.txt", "eval/splits/ore_m_owodb/all_task_val.txt",
-        "experiments/local_study.sh", "experiments/local_tables.py", "experiments/pick_config.py",
-        "experiments/summarize.py", "memory/target/release/kfmem",
+        "baselines/data.py",
+        "baselines/detect.py",
+        "baselines/keyframe.py",
+        "baselines/methods.py",
+        "baselines/objectness.py",
+        "baselines/rules.py",
+        "baselines/run_baselines.py",
+        "eval/bytes.py",
+        "eval/runlog.py",
+        "eval/owod_eval.py",
+        "eval/ore_ref/pascal_voc_evaluation.py",
+        "eval/splits/ore_m_owodb/all_task_test.txt",
+        "eval/splits/ore_m_owodb/all_task_val.txt",
+        "experiments/local_study.sh",
+        "experiments/local_tables.py",
+        "experiments/pick_config.py",
+        "experiments/summarize.py",
+        "memory/target/release/kfmem",
     ):
         eval_image = eval_image.add_local_file(root / name, "/work/" + name)
 
@@ -158,6 +208,7 @@ def unpack_explorer(sha256):
     import hashlib
     import shutil
     import zipfile
+
     target = workdir / "datasets/ore_explorer"
     ready = target / ".ready"
     if ready.exists():
@@ -179,6 +230,7 @@ def unpack_cache():
     import io
     import shutil
     import zipfile
+
     target = workdir / "datasets/ore_full_test"
     queue = target / "cache/q0_test"
     if (target / ".ready").exists():
@@ -192,7 +244,9 @@ def unpack_cache():
             if json.loads(z.read("config.json")) != config:
                 raise ValueError(f"Different extraction settings in {part(batch)}")
             for key, rec in batch:
-                if (queue / (key + ".done")).exists() or json.loads(z.read(key + ".done"))["ids"] != [rec["id"]]:
+                if (queue / (key + ".done")).exists() or json.loads(z.read(key + ".done"))["ids"] != [
+                    rec["id"]
+                ]:
                     raise ValueError(f"Duplicate or mismatched image {key}")
                 for suffix in (".feat.f16", ".rows.tsv", ".done"):
                     z.extract(key + suffix, queue)
@@ -205,6 +259,7 @@ def run_one(name, seed, commit, sha256=None):
     import shutil
     import subprocess
     import zipfile
+
     storage = explorer_volume if sha256 else volume
     runs = workdir / "results" / ("explorer" if sha256 else "full_test")
     mode = "--explorer" if sha256 else "--full-test"
@@ -230,11 +285,16 @@ def run_one(name, seed, commit, sha256=None):
         storage.reload()
         with zipfile.ZipFile(data / f"runs/ref-{seed}.zip") as z:
             z.extractall(runs)
-    subprocess.run(["bash", "experiments/local_study.sh", name, str(seed), mode],
-                   cwd=workdir, check=True, env=dict(os.environ, KF_GIT_COMMIT=commit,
-                                                    KF_MEM_BIN=str(binary), KFMEM_THREADS="6" if sha256 else "4"))
+    subprocess.run(
+        ["bash", "experiments/local_study.sh", name, str(seed), mode],
+        cwd=workdir,
+        check=True,
+        env=dict(
+            os.environ, KF_GIT_COMMIT=commit, KF_MEM_BIN=str(binary), KFMEM_THREADS="6" if sha256 else "4"
+        ),
+    )
     # Do not reuse an archive if the evaluator stopped early.
-    folder, = runs.glob(f"*_{name}_s{seed}")
+    (folder,) = runs.glob(f"*_{name}_s{seed}")
     if "done in " not in (folder / "run.log").read_text():
         raise RuntimeError(f"Incomplete run in {folder}")
     archive = shutil.make_archive(str(workdir / f"{name}-{seed}"), "zip", runs, folder.name)
@@ -246,8 +306,15 @@ def run_one(name, seed, commit, sha256=None):
 
 
 # Torch uses a GPU for 1-NN and linear heads. All keyframe learning and scoring stays in Rust on CPU.
-resources = dict(image=eval_image, volumes=mount, cpu=(3, 4), memory=(12288, 24576),
-                 timeout=2400, retries=0, scaledown_window=2)
+resources = dict(
+    image=eval_image,
+    volumes=mount,
+    cpu=(3, 4),
+    memory=(12288, 24576),
+    timeout=2400,
+    retries=0,
+    scaledown_window=2,
+)
 
 
 @app.function(**resources, max_containers=8)
@@ -297,10 +364,13 @@ def explorer_replay(name, seed, commit, sha256):
     return run_one(name, seed, commit, sha256)
 
 
-@app.function(image=eval_image, volumes=explorer_mount, memory=2048, timeout=6500, retries=0, scaledown_window=2)
+@app.function(
+    image=eval_image, volumes=explorer_mount, memory=2048, timeout=6500, retries=0, scaledown_window=2
+)
 def explorer(commit: str, sha256: str):
     """Pin the cache and source so a resumed run cannot mix different studies."""
     import re
+
     if not re.fullmatch("[0-9a-f]{40}", commit) or not re.fullmatch("[0-9a-f]{64}", sha256):
         raise ValueError("Pass the source commit and Explorer archive SHA-256")
     if not (data / "cache.zip").is_file():
@@ -320,6 +390,7 @@ def run_study(commit, sha256=None):
     import shutil
     import subprocess
     import zipfile
+
     storage = explorer_volume if sha256 else volume
     cpu, gpu = (explorer_memory, explorer_replay) if sha256 else (cpu_job, torch_job)
     args = (commit, sha256) if sha256 else (commit,)
@@ -332,7 +403,9 @@ def run_study(commit, sha256=None):
     if not sha256:
         others += [cpu_job.spawn(name, 0, commit) for name in ("ncm", "slda")]
         others.append(torch_job.spawn("knn", 0, commit))
-        others += [torch_job.spawn(name, s, commit) for name in ("linear_joint", "linear_ft") for s in range(3)]
+        others += [
+            torch_job.spawn(name, s, commit) for name in ("linear_joint", "linear_ft") for s in range(3)
+        ]
     archives = []
     for seed, ref in enumerate(refs):
         archives.append(ref.get())
@@ -345,8 +418,7 @@ def run_study(commit, sha256=None):
     if sha256:
         shutil.copyfile(data / "snapshot.json", runs / "snapshot.json")
     mode = "--explorer" if sha256 else "--full-test"
-    subprocess.run([sys.executable, "experiments/local_tables.py", str(runs), mode],
-                   cwd=workdir, check=True)
+    subprocess.run([sys.executable, "experiments/local_tables.py", str(runs), mode], cwd=workdir, check=True)
     archive = shutil.make_archive(str(workdir / study), "zip", runs)
     tmp = data / f"{study}.part"
     shutil.copyfile(archive, tmp)

@@ -1,6 +1,7 @@
 """Extract the pending ORE test images in a temporary Colab project, with browser checkpoints.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import hashlib
 import json
 import shutil
@@ -13,10 +14,16 @@ import common as C
 import extract
 
 ARCHIVES = {
-    "voc07": ("VOCtest_06-Nov-2007.tar", "6836888e2e01dca84577a849d339fa4f73e1e4f135d312430c4856b5609b4892",
-              ["https://thor.robots.ox.ac.uk/pascal/VOC/voc2007/", "https://data.pjreddie.com/files/"]),
-    "coco": ("val2017.zip", "4f7e2ccb2866ec5041993c9cf2a952bbed69647b115d0f74da7ce8f4bef82f05",
-             ["https://s3.amazonaws.com/images.cocodataset.org/zips/", "https://images.cocodataset.org/zips/"]),
+    "voc07": (
+        "VOCtest_06-Nov-2007.tar",
+        "6836888e2e01dca84577a849d339fa4f73e1e4f135d312430c4856b5609b4892",
+        ["https://thor.robots.ox.ac.uk/pascal/VOC/voc2007/", "https://data.pjreddie.com/files/"],
+    ),
+    "coco": (
+        "val2017.zip",
+        "4f7e2ccb2866ec5041993c9cf2a952bbed69647b115d0f74da7ce8f4bef82f05",
+        ["https://s3.amazonaws.com/images.cocodataset.org/zips/", "https://images.cocodataset.org/zips/"],
+    ),
 }
 REVISIONS = C.REVISIONS
 PARTS = (".rows.tsv", ".feat.f16", ".rle.jsonl", ".done")
@@ -42,14 +49,14 @@ def images(source, records):
                 print(err)
         else:
             raise RuntimeError(f"Could not fetch verified {name}")
-    with (zipfile.ZipFile(archive) if source == "coco" else tarfile.open(archive)) as pack:
+    with zipfile.ZipFile(archive) if source == "coco" else tarfile.open(archive) as pack:
         for rec in records:
             if rec["source"] != source:
                 continue
             dest = Path(C.RAW) / rec["file"]
             dest.parent.mkdir(parents=True, exist_ok=True)
             key = rec["file"].split("/", 1)[1]
-            with (pack.open(key) if source == "coco" else pack.extractfile(key)) as f:
+            with pack.open(key) if source == "coco" else pack.extractfile(key) as f:
                 dest.write_bytes(f.read())
 
 
@@ -69,6 +76,7 @@ def main():
     """Work from the end of the test list and emit a download after every batch."""
     import torch
     from huggingface_hub import snapshot_download
+
     if not torch.cuda.is_available():
         raise RuntimeError("Select a T4 GPU in Colab and reconnect")
     print("Using", torch.cuda.get_device_name(0))
@@ -76,12 +84,16 @@ def main():
     folder = Path("output")
     extract.check_config(str(folder), 50)
     for model, revision in REVISIONS.items():
-        snapshot_download(model, revision=revision, local_dir=Path(C.WEIGHTS) / model.split("/")[-1],
-                          allow_patterns=["config.json", "preprocessor_config.json", "model.safetensors"])
+        snapshot_download(
+            model,
+            revision=revision,
+            local_dir=Path(C.WEIGHTS) / model.split("/")[-1],
+            allow_patterns=["config.json", "preprocessor_config.json", "model.safetensors"],
+        )
     gen, dino = extract.load_models("cuda", False)
     loaded = set()
     for start in range(0, len(jobs), 250):
-        batch = jobs[start:start + 250]
+        batch = jobs[start : start + 250]
         path = folder / f"keyframe-{batch[0][0]}-{batch[-1][0]}.zip"
         if path.exists():
             print(f"Already saved in this runtime: {path}")

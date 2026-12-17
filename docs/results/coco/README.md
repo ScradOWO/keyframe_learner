@@ -11,7 +11,7 @@ Darshan's study asks how well a learner remembers earlier objects when later tra
 - The optional screen audits disagreement with the supplied training label once the class has enough examples. An audit records flags without correcting them. Separate runs can drop or relabel flagged crops before they are learned. The screen only acts on incoming training crops: it never edits or removes a frozen keyframe.
 - [Label review](review_local.md) measures the audit screen with 20% nearest-class noise. A simulated reviewer gives the N most suspicious training crops (ranked by bits saved under another label) their true label, then the memory learns the corrected copy. Reviewing 10,000 crops fixed 3,945 wrong labels and raised Task 1 accuracy after Task 4 from 67.7 to 71.6% (clean labels: 73.9%).
 
-The noise table came from Darshan Kedari's branch at commit `f348956`, and the promotion and review tables from commit `a4764f8`. They provide aggregate values only; the individual run logs were absent. The promotion rerun excludes classes the teacher left unnamed from prediction, so its NCM and SLDA rows are valid, unlike the archived version. The included code excludes unobserved labels from prediction while retaining all test objects in the denominator. It averages purity within each seed before calculating variation across seeds.
+Darshan Kedari recorded aggregate results for the noise, promotion and review studies. The individual run logs are unavailable. In the promotion experiment, we let the classifiers predict only labels the simulated teacher assigned. We still count every test object when calculating accuracy. We average cluster purity within each seed before measuring variation across seeds.
 
 ### Clean replication
 
@@ -46,6 +46,12 @@ The two sweeps can share a clean reference. Use a fresh output directory for dif
 
 ```bash
 env SCREEN=audit KINDS=uniform RATES=10 SEEDS=0 bash scripts/noise_local_sweep.sh datasets/coco/feats results/audit
+```
+
+To test simulated review on that audit, use matching noise settings and a review budget of 1,000 rows. The script writes the comparison table and a JSON review log under `results/review/`.
+
+```bash
+env KIND=uniform RATE=10 SEEDS=0 NS=1000 bash scripts/review_local_sweep.sh datasets/coco/feats results/audit/feats results/review
 ```
 
 For the separate detection pipeline, `baselines/run_baselines.py` accepts `--label-noise 0.1 --noise-kind uniform --noise-seed 0`. The default rate is zero. Each task's training labels are corrupted once and shared across the selected methods. See [reproduction instructions](../../reproduce.md) for that cache.

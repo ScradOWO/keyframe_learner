@@ -1,5 +1,7 @@
 # Label-noise sweep on the local COCO crops
 
+Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · December 16, 2026
+
 > These are archived crop classification results. See the [study notes](README.md) for the original calibration procedure and the clean rerun.
 
 ## Accuracy on task-1 objects after task 4 (forgetting; higher is better)

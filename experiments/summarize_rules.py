@@ -13,6 +13,7 @@ One table per task lists every method and rule with its test metrics and three c
 - fold kept and fold flagged: its two halves
 A last table averages over tasks 1 to 3, the tasks that have unknowns.
 """
+
 import argparse
 import os
 from collections import defaultdict
@@ -44,14 +45,50 @@ def main():
         for (method, task, rule), row in best_alpha_rules(rows_of(d)).items():
             # Preserve run identity even when method names omit q, seed or other settings.
             cells[(os.path.basename(os.path.normpath(d)), method, task, rule)] = row
-    parts = ["# Unknown-threshold rules", "", "Runs: " + ", ".join(os.path.basename(d.rstrip("/")) for d in a.runs), ""]
-    head = ["run", "method", "rule", "accept", "known mAP", "prev mAP", "curr mAP", "U-Recall", "WI", "A-OSE", "fold BA",
-            "fold kept", "fold flagged", "rule bytes"]
+    parts = [
+        "# Unknown-threshold rules",
+        "",
+        "Runs: " + ", ".join(os.path.basename(d.rstrip("/")) for d in a.runs),
+        "",
+    ]
+    head = [
+        "run",
+        "method",
+        "rule",
+        "accept",
+        "known mAP",
+        "prev mAP",
+        "curr mAP",
+        "U-Recall",
+        "WI",
+        "A-OSE",
+        "fold BA",
+        "fold kept",
+        "fold flagged",
+        "rule bytes",
+    ]
     # section: one table per task
     for t in sorted({k[2] for k in cells}):
-        rows = [(run, m, rule, r["accept"], r["known_map50"], r["prev_map50"], r["curr_map50"], r["u_recall"], r["wi"],
-                 r["a_ose"], r.get("cal_fold_ba"), r.get("cal_fold_kept"), r.get("cal_fold_flagged"), r.get("rule_bytes"))
-                for (run, m, tt, rule), r in sorted(cells.items()) if tt == t]
+        rows = [
+            (
+                run,
+                m,
+                rule,
+                r["accept"],
+                r["known_map50"],
+                r["prev_map50"],
+                r["curr_map50"],
+                r["u_recall"],
+                r["wi"],
+                r["a_ose"],
+                r.get("cal_fold_ba"),
+                r.get("cal_fold_kept"),
+                r.get("cal_fold_flagged"),
+                r.get("rule_bytes"),
+            )
+            for (run, m, tt, rule), r in sorted(cells.items())
+            if tt == t
+        ]
         parts += [f"## Task {t}", "", table(head, rows), ""]
     # section: means over tasks 1 to 3 (the tasks with unknowns)
     acc = defaultdict(lambda: defaultdict(list))
@@ -60,11 +97,20 @@ def main():
             for k in ("known_map50", "curr_map50", "u_recall", "wi", "a_ose", "cal_fold_ba"):
                 if r.get(k) not in (None, ""):
                     acc[(run, m, rule)][k].append(r[k])
-    rows = [(run, m, rule) + tuple(sum(v[k]) / len(v[k]) if v[k] else None
-                              for k in ("known_map50", "curr_map50", "u_recall", "wi", "a_ose", "cal_fold_ba"))
-            for (run, m, rule), v in sorted(acc.items())]
-    parts += ["## Mean over tasks 1 to 3", "",
-              table(["run", "method", "rule", "known mAP", "curr mAP", "U-Recall", "WI", "A-OSE", "fold BA"], rows), ""]
+    rows = [
+        (run, m, rule)
+        + tuple(
+            sum(v[k]) / len(v[k]) if v[k] else None
+            for k in ("known_map50", "curr_map50", "u_recall", "wi", "a_ose", "cal_fold_ba")
+        )
+        for (run, m, rule), v in sorted(acc.items())
+    ]
+    parts += [
+        "## Mean over tasks 1 to 3",
+        "",
+        table(["run", "method", "rule", "known mAP", "curr mAP", "U-Recall", "WI", "A-OSE", "fold BA"], rows),
+        "",
+    ]
     text = "\n".join(parts)
     print(text)
     if a.out:

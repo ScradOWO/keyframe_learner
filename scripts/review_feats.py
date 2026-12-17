@@ -6,13 +6,14 @@ CS 7170 Advanced Perception
 
     python scripts/review_feats.py CLEAN_FEATS NOISY_FEATS DST_FEATS --top 2500
 
-NOISY_FEATS is a noise_feats.py copy (uniform or nearest) on which `manifold coco inc screen=audit` has written screen_flags.tsv.
+NOISY_FEATS is a noise_feats.py copy (uniform or nearest) on which `coco-inc screen=audit` has written screen_flags.tsv.
 The N rows that saved the most bits are shown to a reviewer who knows the truth: a wrong label becomes the clean label, a right label
 stays. Everything else is left as it was. N is the labelling budget, so accuracy against N is the price of better labels. The memory is
-then run on DST_FEATS without any screen (KF_FEATS=DST cargo run --release -- manifold coco inc).
+then run on DST_FEATS without any screen (KF_FEATS=DST cargo run --manifest-path local_coco/Cargo.toml --release --locked --offline).
 Only train_gt and train_pos can change (background and hard-negative rows are never flagged). DST gets review.json (N, rows reviewed,
 labels fixed); every other file is a symlink to NOISY_FEATS.
 """
+
 import argparse
 import json
 import os
@@ -24,7 +25,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import noise_feats as NF  # noqa: E402
 import screen_report as SR  # noqa: E402
 
-CARRY_NOT = ("memory", "ow_calibration", "label_noise", "screen_flags", "review")  # name prefixes that are not carried over
+CARRY_NOT = (
+    "memory",
+    "ow_calibration",
+    "label_noise",
+    "screen_flags",
+    "review",
+)  # name prefixes that are not carried over
 
 
 def learned_rows(noisy, hard=True, part=False):
@@ -38,7 +45,11 @@ def learned_rows(noisy, hard=True, part=False):
     Returns:
         list of (split name, line number in that split's tsv), one per learned row (calibration images left out).
     """
-    names = ["train_gt", "train_bg"] + (["train_pos", "train_hneg"] if hard else []) + (["train_part"] if part else [])
+    names = (
+        ["train_gt", "train_bg"]
+        + (["train_pos", "train_hneg"] if hard else [])
+        + (["train_part"] if part else [])
+    )
     out = []
     for name in names:
         path = os.path.join(noisy, name + ".tsv")
@@ -88,7 +99,13 @@ def review_copy(clean, noisy, dst, top_n, hard=True, part=False, flags=None):
         if base in changed or name.startswith(CARRY_NOT) or name.startswith("."):
             continue
         os.symlink(os.path.abspath(os.path.join(noisy, name)), os.path.join(dst, name))
-    info = {"top_n": top_n, "reviewed": int(len(chosen)), "fixed": int(len(fix)), "wrong_checked": int(wrong[rows].sum()), "flagged": int(len(cand))}
+    info = {
+        "top_n": top_n,
+        "reviewed": int(len(chosen)),
+        "fixed": int(len(fix)),
+        "wrong_checked": int(wrong[rows].sum()),
+        "flagged": int(len(cand)),
+    }
     with open(os.path.join(dst, "review.json"), "w") as f:
         json.dump(info, f, indent=1)
     return info
@@ -107,12 +124,19 @@ def main():
     ap.add_argument("clean")
     ap.add_argument("noisy")
     ap.add_argument("dst")
-    ap.add_argument("--top", type=int, required=True, help="rows reviewed (the most suspicious first); a huge number reviews every flagged row")
+    ap.add_argument(
+        "--top",
+        type=int,
+        required=True,
+        help="rows reviewed (the most suspicious first); a huge number reviews every flagged row",
+    )
     ap.add_argument("--nohard", action="store_true")
     ap.add_argument("--part", action="store_true")
     a = ap.parse_args()
     s = review_copy(a.clean, a.noisy, a.dst, a.top, hard=not a.nohard, part=a.part)
-    print(f"reviewed {s['reviewed']} of {s['flagged']} flagged rows, fixed {s['fixed']} of {s['wrong_checked']} wrong labels the screen could check -> {a.dst}")
+    print(
+        f"reviewed {s['reviewed']} of {s['flagged']} flagged rows, fixed {s['fixed']} of {s['wrong_checked']} wrong labels the screen could check -> {a.dst}"
+    )
 
 
 if __name__ == "__main__":

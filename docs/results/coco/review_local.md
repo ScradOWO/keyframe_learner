@@ -1,5 +1,7 @@
 # Labelling budget against accuracy (nearest noise 20%)
 
+Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · December 16, 2026
+
 | rows reviewed (top by saved bits) | wrong labels fixed | task 1 after T4 | all seen after T4 | points gained per 1,000 reviews |
 |---|---|---|---|---|
 | 0 (no review) | 0 | 67.7 ± 0.8 (n=3) | 60.6 ± 0.3 (n=3) |  |

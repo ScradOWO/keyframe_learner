@@ -1,5 +1,6 @@
 """Tests for the noisy copy of a COCO feature folder and the summary of the local sweep.
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception."""
+
 import os
 from pathlib import Path
 import sys
@@ -41,7 +42,9 @@ def build_src(root, noise=0.1):
             gt.append(center + noise * rng.standard_normal(NF.D))
             rows_gt.append(f"{img}\t{box[0]}\t{box[1]}\t{box[2]}\t{box[3]}\t{c}")
             pos.append(center + noise * rng.standard_normal(NF.D))
-            rows_pos.append(f"{img}\t{box[0] + 2}\t{box[1] + 2}\t{box[2]}\t{box[3]}\t{c}")  # IoU well above 0.5
+            rows_pos.append(
+                f"{img}\t{box[0] + 2}\t{box[1] + 2}\t{box[2]}\t{box[3]}\t{c}"
+            )  # IoU well above 0.5
             k += 1
     src = os.path.join(root, "src")
     os.makedirs(src)
@@ -50,7 +53,13 @@ def build_src(root, noise=0.1):
     bg = [f"{1 + i}\t0\t0\t30\t30\t80" for i in range(5)]
     NF.write_split(src, "train_bg", rng.standard_normal((5, NF.D)), bg)
     NF.write_split(src, "test_gt", rng.standard_normal((3, NF.D)), [f"5\t0\t0\t9\t9\t{c}" for c in range(3)])
-    for stale in ("memory_inc1.bin", "memory.bin", "ow_calibration.json", "screen_flags.tsv", "promotion.json"):
+    for stale in (
+        "memory_inc1.bin",
+        "memory.bin",
+        "ow_calibration.json",
+        "screen_flags.tsv",
+        "promotion.json",
+    ):
         Path(src, stale).write_text("stale")
     Path(src, "meta.json").write_text("{}")
     return src
@@ -94,13 +103,15 @@ class NoisyCopy(unittest.TestCase):
         ids = NF.fields(NF.read_split(self.src, "train_gt")[1])[0]
         cal = np.array([int(i) % 10 == 1 for i in ids])
         self.assertEqual(len(new), len(old))
-        self.assertTrue((new[cal] == old[cal]).all())                      # calibration images stay clean
-        self.assertTrue(((new // 20) == (old // 20)).all())                # every label stays inside its task
+        self.assertTrue((new[cal] == old[cal]).all())  # calibration images stay clean
+        self.assertTrue(((new // 20) == (old // 20)).all())  # every label stays inside its task
         for t in range(4):
             in_task = (old // 20 == t) & ~cal
             self.assertEqual(int((new[in_task] != old[in_task]).sum()), int(round(0.25 * in_task.sum())))
         self.assertEqual(s["gt_corrupted"], int((new != old).sum()))
-        np.testing.assert_array_equal(NF.read_split(self.dst, "train_gt")[0], NF.read_split(self.src, "train_gt")[0])
+        np.testing.assert_array_equal(
+            NF.read_split(self.dst, "train_gt")[0], NF.read_split(self.src, "train_gt")[0]
+        )
 
     def test_positives_follow_their_object(self):
         """Check positives follow their object."""
@@ -127,8 +138,13 @@ class NoisyCopy(unittest.TestCase):
         """Check what is copied and what is not."""
         NF.noisy_copy(self.src, self.dst, 0.1, "uniform", 6)
         names = set(os.listdir(self.dst))
-        self.assertFalse({"memory_inc1.bin", "memory.bin", "ow_calibration.json", "screen_flags.tsv", "promotion.json"} & names)   # fitted on other labels
-        self.assertTrue({"train_bg.f32", "test_gt.tsv", "meta.json", "label_noise.json", "label_noise.npz"} <= names)
+        self.assertFalse(
+            {"memory_inc1.bin", "memory.bin", "ow_calibration.json", "screen_flags.tsv", "promotion.json"}
+            & names
+        )  # fitted on other labels
+        self.assertTrue(
+            {"train_bg.f32", "test_gt.tsv", "meta.json", "label_noise.json", "label_noise.npz"} <= names
+        )
         self.assertTrue(os.path.islink(os.path.join(self.dst, "test_gt.f32")))
         self.assertFalse(os.path.islink(os.path.join(self.dst, "train_gt.f32")))
 
@@ -162,8 +178,13 @@ def table_line(name, mb, t1, allseen, o81, bg):
     Returns:
         str, one table line.
     """
-    return (f"{name:<40}{mb:7.2f} | " + " ".join(f"{v:5.1f}" for v in t1) + " | " + " ".join(f"{v:5.1f}" for v in allseen)
-            + f" | {o81:5.1f} {bg:5.1f} {(o81 + bg) / 2:5.1f}")
+    return (
+        f"{name:<40}{mb:7.2f} | "
+        + " ".join(f"{v:5.1f}" for v in t1)
+        + " | "
+        + " ".join(f"{v:5.1f}" for v in allseen)
+        + f" | {o81:5.1f} {bg:5.1f} {(o81 + bg) / 2:5.1f}"
+    )
 
 
 def table(scale):
@@ -175,13 +196,32 @@ def table(scale):
     Returns:
         str, the table.
     """
-    return "\n".join([
-        "train 100 crops | test 50 boxes (40 objects) | tasks: 20 classes each, background in task 1",
-        f"{'method':<40}{'MB f16':>7} | task-1 after T1..T4     | all seen after T1..T4   | objects  bg  mean",
-        table_line("keyframe memory", 5.16, [80, 78, 76, 74 * scale], [80, 70, 65, 60], 55, 90),
-        table_line("SLDA (shared covariance, eps=0.01)", 1.1, [70, 66, 64, 63 * scale], [70, 60, 55, 50], 45, 80),
-        table_line("linear + replay, same MB (1234 examples)", 5.0, [70, 55, 48, 43 * scale], [70, 52, 45, 40], 35, 70),
-        table_line("linear, joint (keeps all data, wd=0.0001)", 153.41, [80, 79, 78, 77 * scale], [80, 75, 70, 66], 40, 95)])  # name longer than the column
+    return "\n".join(
+        [
+            "train 100 crops | test 50 boxes (40 objects) | tasks: 20 classes each, background in task 1",
+            f"{'method':<40}{'MB f16':>7} | task-1 after T1..T4     | all seen after T1..T4   | objects  bg  mean",
+            table_line("keyframe memory", 5.16, [80, 78, 76, 74 * scale], [80, 70, 65, 60], 55, 90),
+            table_line(
+                "SLDA (shared covariance, eps=0.01)", 1.1, [70, 66, 64, 63 * scale], [70, 60, 55, 50], 45, 80
+            ),
+            table_line(
+                "linear + replay, same MB (1234 examples)",
+                5.0,
+                [70, 55, 48, 43 * scale],
+                [70, 52, 45, 40],
+                35,
+                70,
+            ),
+            table_line(
+                "linear, joint (keeps all data, wd=0.0001)",
+                153.41,
+                [80, 79, 78, 77 * scale],
+                [80, 75, 70, 66],
+                40,
+                95,
+            ),
+        ]
+    )  # name longer than the column
 
 
 class LocalSummary(unittest.TestCase):
@@ -197,14 +237,19 @@ class LocalSummary(unittest.TestCase):
     def test_aggregate_over_seeds(self):
         """Check aggregate over seeds."""
         with tempfile.TemporaryDirectory() as d:
-            for name, scale in (("clean_s0", 1.0), ("uniform_p10_s0", 0.9), ("uniform_p10_s1", 0.8), ("nearest_p10_s0", 0.7)):
+            for name, scale in (
+                ("clean_s0", 1.0),
+                ("uniform_p10_s0", 0.9),
+                ("uniform_p10_s1", 0.8),
+                ("nearest_p10_s0", 0.7),
+            ):
                 Path(d, name + ".txt").write_text(table(scale))
             Path(d, "notes.txt").write_text("ignored")
             data, files = SL.collect(d)
             self.assertEqual(len(data[("uniform", 10)]["keyframe memory"]["t1_after_T4"]), 2)
             md = SL.tables(data, files)
-            self.assertIn("74.0 (n=1)", md)                       # clean
-            self.assertIn("62.9 ± 5.2 (n=2)", md)                 # mean and sample sd of 66.6 and 59.2
+            self.assertIn("74.0 (n=1)", md)  # clean
+            self.assertIn("62.9 ± 5.2 (n=2)", md)  # mean and sample sd of 66.6 and 59.2
             self.assertNotIn("notes.txt", md)
 
 

@@ -1,4 +1,4 @@
-"""A copy of a COCO feature folder (scripts/coco_feats.py) whose training labels carry noise.
+"""Create a copy of the COCO crop features with controlled noise in the training labels.
 
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari
 Date: 2026-12-13
@@ -15,6 +15,7 @@ Not copied: memory*.bin and ow_calibration.json. They belong to the labels they 
 on the new folder (KF_FEATS=DST cargo run --manifest-path local_coco/Cargo.toml --release --offline) before scripts/cil_baselines.py.
 Every other file is a symlink to SRC. DST gets label_noise.json (counts, confusions) and label_noise.npz (row numbers).
 """
+
 import argparse
 import json
 import os
@@ -27,9 +28,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "baselines"))
 import noise  # noqa: E402
 
 D = 768
-N_OBJ, TASK_SIZE = 80, 20       # classes 0..79 in tasks of 20; label 80 is background and is never touched
-POS_IOU = 0.5                   # a positive proposal belongs to the object of its own class it overlaps most (>= 0.7 when cut)
-SKIP = ("memory", "ow_calibration", "label_noise", "screen_flags", "promotion")  # name prefixes that are not carried over
+N_OBJ, TASK_SIZE = 80, 20  # classes 0..79 in tasks of 20; label 80 is background and is never touched
+POS_IOU = 0.5  # a positive proposal belongs to the object of its own class it overlaps most (>= 0.7 when cut)
+SKIP = (
+    "memory",
+    "ow_calibration",
+    "label_noise",
+    "screen_flags",
+    "promotion",
+)  # name prefixes that are not carried over
 
 
 def read_split(path, name):
@@ -144,8 +151,8 @@ def follow_to_positives(src, dst, gid, gbox, glab, new_lab, dropped):
         if int(pid[i]) % 10 == 1 or plab[i] >= N_OBJ:
             continue
         cand = [g for g in by_image.get(pid[i], []) if glab[g] == plab[i]]
-        best = max(cand, key=lambda g: iou(pbox[i], gbox[g:g + 1])[0], default=None)
-        if best is None or iou(pbox[i], gbox[best:best + 1])[0] < POS_IOU:
+        best = max(cand, key=lambda g: iou(pbox[i], gbox[g : g + 1])[0], default=None)
+        if best is None or iou(pbox[i], gbox[best : best + 1])[0] < POS_IOU:
             unmatched += 1
             continue
         if dropped[best]:
@@ -153,8 +160,12 @@ def follow_to_positives(src, dst, gid, gbox, glab, new_lab, dropped):
         elif new_lab[best] != plab[i]:
             pos_new[i] = new_lab[best]
             changed += 1
-    write_split(dst, "train_pos", Xp[pos_keep], [with_label(l, pos_new[i]) if pos_new[i] != plab[i] else l
-                                                 for i, l in enumerate(lp) if pos_keep[i]])
+    write_split(
+        dst,
+        "train_pos",
+        Xp[pos_keep],
+        [with_label(l, pos_new[i]) if pos_new[i] != plab[i] else l for i, l in enumerate(lp) if pos_keep[i]],
+    )
     return changed, int((~pos_keep).sum()), unmatched
 
 
@@ -195,11 +206,19 @@ def write_copy(src, dst, Xg, lg, gid, gbox, glab, new_lab, dropped):
         What `follow_to_positives` returns: (positives relabelled, dropped, unmatched).
     """
     keep = ~dropped
-    write_split(dst, "train_gt", Xg[keep], [with_label(l, new_lab[i]) if new_lab[i] != glab[i] else l
-                                            for i, l in enumerate(lg) if keep[i]])
+    write_split(
+        dst,
+        "train_gt",
+        Xg[keep],
+        [with_label(l, new_lab[i]) if new_lab[i] != glab[i] else l for i, l in enumerate(lg) if keep[i]],
+    )
     stats = follow_to_positives(src, dst, gid, gbox, glab, new_lab, dropped)
     for name in sorted(os.listdir(src)):
-        if name in ("train_gt.f32", "train_gt.tsv", "train_pos.f32", "train_pos.tsv") or name.startswith(SKIP) or name.startswith("."):
+        if (
+            name in ("train_gt.f32", "train_gt.tsv", "train_pos.f32", "train_pos.tsv")
+            or name.startswith(SKIP)
+            or name.startswith(".")
+        ):
             continue
         os.symlink(os.path.abspath(os.path.join(src, name)), os.path.join(dst, name))
     return stats
@@ -228,6 +247,7 @@ def noisy_copy(src, dst, p, kind, seed):
     cal = np.array([int(i) % 10 == 1 for i in gid])
     new_lab, dropped = glab.copy(), np.zeros(len(glab), bool)
     per_task, confusion, chosen_rows = [], {}, []
+    # Choose replacement labels only from the current task.
     for t in range(N_OBJ // TASK_SIZE):
         classes = list(range(TASK_SIZE * t, TASK_SIZE * (t + 1)))
         rows = np.flatnonzero(~cal & np.isin(glab, classes))
@@ -245,11 +265,23 @@ def noisy_copy(src, dst, p, kind, seed):
             confusion[k] = confusion.get(k, 0) + v
         per_task.append({"task": t + 1, "rows": len(rows), "corrupted": info["corrupted"]})
 
+    # Apply each object’s new label to its matching positive proposals.
     changed, dropped_pos, unmatched = write_copy(src, dst, Xg, lg, gid, gbox, glab, new_lab, dropped)
 
-    summary = {"source": os.path.abspath(src), "kind": kind, "p": p, "seed": seed, "per_task": per_task,
-               "gt_rows": len(glab), "gt_corrupted": len(chosen_rows), "gt_dropped": int(dropped.sum()),
-               "pos_relabelled": changed, "pos_dropped": dropped_pos, "pos_unmatched": unmatched, "confusion": confusion}
+    summary = {
+        "source": os.path.abspath(src),
+        "kind": kind,
+        "p": p,
+        "seed": seed,
+        "per_task": per_task,
+        "gt_rows": len(glab),
+        "gt_corrupted": len(chosen_rows),
+        "gt_dropped": int(dropped.sum()),
+        "pos_relabelled": changed,
+        "pos_dropped": dropped_pos,
+        "pos_unmatched": unmatched,
+        "confusion": confusion,
+    }
     with open(os.path.join(dst, "label_noise.json"), "w") as f:
         json.dump(summary, f, indent=1)
     np.savez(os.path.join(dst, "label_noise.npz"), gt_rows=np.array(sorted(chosen_rows), int))
@@ -268,14 +300,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src")
     ap.add_argument("dst")
-    ap.add_argument("--noise", type=float, required=True, help="share of each task's labelled objects, in [0, 1)")
+    ap.add_argument(
+        "--noise", type=float, required=True, help="share of each task's labelled objects, in [0, 1)"
+    )
     ap.add_argument("--kind", default="uniform", choices=noise.KINDS)
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     s = noisy_copy(a.src, a.dst, a.noise, a.kind, a.seed)
-    print(f"{a.kind} noise {a.noise:g}, seed {a.seed}: {s['gt_corrupted']} of {s['gt_rows']} objects "
-          f"({s['gt_dropped']} dropped); positives: {s['pos_relabelled']} relabelled, {s['pos_dropped']} dropped, "
-          f"{s['pos_unmatched']} unmatched -> {a.dst}")
+    print(
+        f"{a.kind} noise {a.noise:g}, seed {a.seed}: {s['gt_corrupted']} of {s['gt_rows']} objects "
+        f"({s['gt_dropped']} dropped); positives: {s['pos_relabelled']} relabelled, {s['pos_dropped']} dropped, "
+        f"{s['pos_unmatched']} unmatched -> {a.dst}"
+    )
 
 
 if __name__ == "__main__":

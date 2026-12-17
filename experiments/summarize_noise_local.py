@@ -11,6 +11,7 @@ printed table of cil_baselines.py. The noise only changes which labels a method 
 seeded the same in every run, so the clean file is a single run and the spread comes from the noise draw alone.
 Task-1 accuracy after task 4 is the forgetting measure: how much of the first 20 classes survives three more tasks.
 """
+
 import argparse
 import glob
 import math
@@ -19,13 +20,19 @@ import re
 from collections import defaultdict
 
 FILE = re.compile(r"^(clean|(uniform|nearest|missing)_p(\d+))_s(\d+)\.txt$")
-COLS = [f"t1_after_T{i}" for i in range(1, 5)] + [f"all_after_T{i}" for i in range(1, 5)] + ["objects81", "background", "mean"]
-TABLES = [("t1_after_T4", "Accuracy on task-1 objects after task 4 (forgetting; higher is better)"),
-          ("all_after_T4", "Accuracy on all seen objects after task 4"),
-          ("t1_after_T1", "Accuracy on task-1 objects after task 1 (noise cost before any forgetting)"),
-          ("objects81", "Objects, background competing (81-way) after task 4"),
-          ("mean", "Mean of objects and background (81-way) after task 4"),
-          ("mb", "Stored size (MB, f16)")]
+COLS = (
+    [f"t1_after_T{i}" for i in range(1, 5)]
+    + [f"all_after_T{i}" for i in range(1, 5)]
+    + ["objects81", "background", "mean"]
+)
+TABLES = [
+    ("t1_after_T4", "Accuracy on task-1 objects after task 4 (forgetting; higher is better)"),
+    ("all_after_T4", "Accuracy on all seen objects after task 4"),
+    ("t1_after_T1", "Accuracy on task-1 objects after task 1 (noise cost before any forgetting)"),
+    ("objects81", "Objects, background competing (81-way) after task 4"),
+    ("mean", "Mean of objects and background (81-way) after task 4"),
+    ("mb", "Stored size (MB, f16)"),
+]
 
 
 def parse_table(text):
@@ -44,11 +51,13 @@ def parse_table(text):
             continue
         try:
             head = parts[0]
-            m = re.search(r"\s(\d+\.\d+)\s*$", head)  # the size follows the name; a long name can run into the size column
+            m = re.search(
+                r"\s(\d+\.\d+)\s*$", head
+            )  # the size follows the name; a long name can run into the size column
             if m is None:  # the header line, or a line that is not a method row
                 continue
             size = float(m.group(1))
-            head = head[:m.start()]
+            head = head[: m.start()]
             vals = [float(v) for v in parts[1].split() + parts[2].split() + parts[3].split()]
         except ValueError:
             continue

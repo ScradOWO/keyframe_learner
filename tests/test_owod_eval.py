@@ -8,6 +8,7 @@ Run: python3 -m unittest discover -s tests -v
 Checks the wrapper against cases with a known answer, against the official evaluator's own log output, and against a
 separate, simple VOC AP computation.
 """
+
 import logging
 import os
 import re
@@ -15,7 +16,6 @@ import sys
 import tempfile
 import unittest
 
-import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "eval"))
@@ -71,9 +71,13 @@ class ToyEval(unittest.TestCase):
 
     def test_perfect_known_and_unknown(self):
         """Check exact detections of both known and unknown instances."""
-        rows = [("a", box(11, 11, 60, 90), 0.9, C.CLASS_INDEX["person"]), ("b", box(20, 20, 80, 80), 0.9, C.CLASS_INDEX["cat"]),
-                ("c", box(100, 100, 180, 180), 0.9, C.CLASS_INDEX["dog"]),
-                ("a", box(101, 101, 150, 150), 0.8, C.UNKNOWN), ("c", box(30, 30, 90, 90), 0.8, C.UNKNOWN)]
+        rows = [
+            ("a", box(11, 11, 60, 90), 0.9, C.CLASS_INDEX["person"]),
+            ("b", box(20, 20, 80, 80), 0.9, C.CLASS_INDEX["cat"]),
+            ("c", box(100, 100, 180, 180), 0.9, C.CLASS_INDEX["dog"]),
+            ("a", box(101, 101, 150, 150), 0.8, C.UNKNOWN),
+            ("c", box(30, 30, 90, 90), 0.8, C.UNKNOWN),
+        ]
         r = E.evaluate_owod(self.dets(rows), 0, self.ann, self.lst)
         self.assertAlmostEqual(r["known_map50"] * 20, 300.0)  # 3 of 20 classes have objects, each AP 100
         self.assertAlmostEqual(r["u_recall"], 100.0)
@@ -95,8 +99,11 @@ class ToyEval(unittest.TestCase):
 
     def test_matches_official_log(self):
         """Compare wrapper results with values logged by the reference evaluator."""
-        rows = [("a", box(11, 11, 60, 90), 0.9, C.CLASS_INDEX["person"]), ("b", box(20, 20, 80, 80), 0.7, C.CLASS_INDEX["dog"]),
-                ("c", box(30, 30, 90, 90), 0.8, C.UNKNOWN)]
+        rows = [
+            ("a", box(11, 11, 60, 90), 0.9, C.CLASS_INDEX["person"]),
+            ("b", box(20, 20, 80, 80), 0.7, C.CLASS_INDEX["dog"]),
+            ("c", box(30, 30, 90, 90), 0.8, C.UNKNOWN),
+        ]
         log = logging.getLogger("toy_log")
         lines = []
 
@@ -112,7 +119,12 @@ class ToyEval(unittest.TestCase):
         self.assertAlmostEqual(r["known_map50"], get("Known AP50"), places=6)
         self.assertAlmostEqual(r["u_recall"], get("Unknown Recall50"), places=6)
         self.assertAlmostEqual(r["unknown_ap50"], get("Unknown AP50"), places=6)
-        ose = float(re.search(r"Absolute OSE \(total_num_unk_det_as_known\): \{50: (?:np\.\w+\()?([0-9.]+)", "\n".join(lines)).group(1))
+        ose = float(
+            re.search(
+                r"Absolute OSE \(total_num_unk_det_as_known\): \{50: (?:np\.\w+\()?([0-9.]+)",
+                "\n".join(lines),
+            ).group(1)
+        )
         self.assertEqual(r["a_ose"], int(ose))
 
     def test_ap_matches_independent_voc_ap(self):

@@ -18,12 +18,19 @@ use std::time::Instant;
 
 /// Value of `--name` from the parsed arguments, or a default.
 fn get<T: std::str::FromStr>(a: &HashMap<String, String>, name: &str, default: T) -> T {
-    a.get(name).map(|v| v.parse().unwrap_or_else(|_| die(&format!("bad value for --{name}: {v}")))).unwrap_or(default)
+    a.get(name)
+        .map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| die(&format!("bad value for --{name}: {v}")))
+        })
+        .unwrap_or(default)
 }
 
 /// Require a named CLI argument and display a useful error if missing.
 fn need<'a>(a: &'a HashMap<String, String>, name: &str) -> &'a str {
-    a.get(name).map(|s| s.as_str()).unwrap_or_else(|| die(&format!("missing --{name}")))
+    a.get(name)
+        .map(|s| s.as_str())
+        .unwrap_or_else(|| die(&format!("missing --{name}")))
 }
 
 /// Print the failure reason and return a nonzero process status.
@@ -46,8 +53,18 @@ fn write(path: &str, bytes: &[u8]) {
 
 /// Resolve the thread count from CLI flags, environment and hardware.
 fn threads(a: &HashMap<String, String>) -> usize {
-    let auto = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    get(a, "threads", std::env::var("KFMEM_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(auto)).max(1)
+    let auto = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    get(
+        a,
+        "threads",
+        std::env::var("KFMEM_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(auto),
+    )
+    .max(1)
 }
 
 /// One task: load or create the memory, learn the task file, sleep, save state and deltas, print a summary.
@@ -58,24 +75,49 @@ fn step(a: &HashMap<String, String>) {
         Some(p) => Mem::from_state_bytes(&read(p)).unwrap_or_else(|e| die(&e.to_string())),
         None => {
             let d = Cfg::default();
-            let growth = Growth::parse(&get(a, "growth", "dl".to_string())).unwrap_or_else(|| die("--growth must be dl, one or gate"));
-            let cfg = Cfg { k: get(a, "k", d.k), r: get(a, "r", d.r), z: get(a, "z", d.z), q: get(a, "q", d.q), shrink: get(a, "shrink", d.shrink), growth, pool: get(a, "pool", d.pool) };
-            Mem::new(cfg, get(a, "s2-off", 1.0f32), get(a, "d-off", 0usize), get(a, "seed", 1u64))
+            let growth = Growth::parse(&get(a, "growth", "dl".to_string()))
+                .unwrap_or_else(|| die("--growth must be dl, one or gate"));
+            let cfg = Cfg {
+                k: get(a, "k", d.k),
+                r: get(a, "r", d.r),
+                z: get(a, "z", d.z),
+                q: get(a, "q", d.q),
+                shrink: get(a, "shrink", d.shrink),
+                growth,
+                pool: get(a, "pool", d.pool),
+            };
+            Mem::new(
+                cfg,
+                get(a, "s2-off", 1.0f32),
+                get(a, "d-off", 0usize),
+                get(a, "seed", 1u64),
+            )
         }
     };
     if k != m.cfg.k {
-        die(&format!("task rows have {k} numbers, memory expects K = {}", m.cfg.k));
+        die(&format!(
+            "task rows have {k} numbers, memory expects K = {}",
+            m.cfg.k
+        ));
     }
     let before = m.kfs.len();
     m.learn_task(&task).unwrap_or_else(|e| die(&e.to_string()));
     let learn_sec = t0.elapsed().as_secs_f64();
-    write(need(a, "out"), &m.state_bytes().unwrap_or_else(|e| die(&e.to_string())));
+    write(
+        need(a, "out"),
+        &m.state_bytes().unwrap_or_else(|e| die(&e.to_string())),
+    );
     if let Some(p) = a.get("deltas-out") {
         write(p, &m.deltas_bytes());
     }
     let (n_kf, dirs, deltas) = m.sizes();
     let s = &m.stats;
-    let worst = m.log.iter().filter(|c| matches!(c.made, Made::Pool | Made::Split)).map(|c| c.delta_bits).fold(f64::NEG_INFINITY, f64::max);
+    let worst = m
+        .log
+        .iter()
+        .filter(|c| matches!(c.made, Made::Pool | Made::Split))
+        .map(|c| c.delta_bits)
+        .fold(f64::NEG_INFINITY, f64::max);
     println!(
         "{{\"rows\": {}, \"keyframes_before\": {before}, \"keyframes\": {n_kf}, \"directions\": {dirs}, \"delta_floats\": {deltas}, \
 \"k\": {}, \"growth\": \"{}\", \"first\": {}, \"pool_tests\": {}, \"pool_accepted\": {}, \"splits\": {}, \"merged\": {}, \
@@ -87,16 +129,23 @@ fn step(a: &HashMap<String, String>) {
 
 /// Score a query file with a saved memory.
 fn score(a: &HashMap<String, String>) {
-    let mut m = Mem::from_state_bytes(&read(need(a, "state"))).unwrap_or_else(|e| die(&e.to_string()));
+    let mut m =
+        Mem::from_state_bytes(&read(need(a, "state"))).unwrap_or_else(|e| die(&e.to_string()));
     if let Some(p) = a.get("deltas") {
-        m.load_deltas(&read(p)).unwrap_or_else(|e| die(&e.to_string()));
+        m.load_deltas(&read(p))
+            .unwrap_or_else(|e| die(&e.to_string()));
     }
-    let (k, rows) = parse_queries(&read(need(a, "queries"))).unwrap_or_else(|e| die(&e.to_string()));
+    let (k, rows) =
+        parse_queries(&read(need(a, "queries"))).unwrap_or_else(|e| die(&e.to_string()));
     if k != m.cfg.k {
-        die(&format!("query rows have {k} numbers, memory expects K = {}", m.cfg.k));
+        die(&format!(
+            "query rows have {k} numbers, memory expects K = {}",
+            m.cfg.k
+        ));
     }
     let (s, z) = m.score_z(&rows, threads(a));
-    let f32_bytes = |v: Vec<f32>| -> Vec<u8> { v.into_iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let f32_bytes =
+        |v: Vec<f32>| -> Vec<u8> { v.into_iter().flat_map(|x| x.to_le_bytes()).collect() };
     write(need(a, "out"), &f32_bytes(s));
     // optional: per-class gate z-scores for the gate threshold rule, same layout as the scores
     if let Some(p) = a.get("z-out") {
@@ -133,12 +182,18 @@ fn info(a: &HashMap<String, String>) {
 /// Dispatch a single learning, scoring or inspection command.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = args.first() else { die("usage: kfmem step|score|info|sample --name value ...") };
+    let Some(cmd) = args.first() else {
+        die("usage: kfmem step|score|info|sample --name value ...")
+    };
     let mut a = HashMap::new();
     let mut it = args[1..].iter();
     while let Some(k) = it.next() {
-        let name = k.strip_prefix("--").unwrap_or_else(|| die(&format!("unexpected argument {k}")));
-        let v = it.next().unwrap_or_else(|| die(&format!("--{name} needs a value")));
+        let name = k
+            .strip_prefix("--")
+            .unwrap_or_else(|| die(&format!("unexpected argument {k}")));
+        let v = it
+            .next()
+            .unwrap_or_else(|| die(&format!("--{name} needs a value")));
         a.insert(name.to_string(), v.clone());
     }
     match cmd.as_str() {

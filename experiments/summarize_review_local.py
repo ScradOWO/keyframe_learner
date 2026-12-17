@@ -8,6 +8,7 @@ CS 7170 Advanced Perception
 
 OUT_DIR holds review_<kind>_p<rate>_n<N>_s<seed>.txt (+ .json); SWEEP_DIR holds the unreviewed runs (<kind>_p<rate>_s<seed>.txt and clean_s0.txt).
 """
+
 import argparse
 import glob
 import json
@@ -47,13 +48,18 @@ def collect(out_dir, base, kind, rate):
     Returns:
         (runs, clean). runs: {N: list of (memory row, review.json dict or None)}, N = 0 for no review; clean: the clean-label memory row.
     """
-    runs = {0: [(memory_row(f), None) for f in sorted(glob.glob(os.path.join(base, f"{kind}_p{rate}_s?.txt")))]}
+    runs = {
+        0: [(memory_row(f), None) for f in sorted(glob.glob(os.path.join(base, f"{kind}_p{rate}_s?.txt")))]
+    }
     for f in sorted(glob.glob(os.path.join(out_dir, f"review_{kind}_p{rate}_n*_s*.txt"))):
         m = re.search(r"_n(\d+)_s(\d+)\.txt$", f)
         row = memory_row(f)
         if row is None:
             continue
-        info = json.load(open(f[:-4] + ".json")) if os.path.exists(f[:-4] + ".json") else None
+        info = None
+        if os.path.exists(f[:-4] + ".json"):
+            with open(f[:-4] + ".json") as log:
+                info = json.load(log)
         runs.setdefault(int(m.group(1)), []).append((row, info))
     return runs, memory_row(os.path.join(base, "clean_s0.txt"))
 
@@ -70,8 +76,12 @@ def markdown(runs, clean, kind, rate):
     Returns:
         str, markdown text.
     """
-    lines = [f"# Labelling budget against accuracy ({kind} noise {rate}%)", "",
-             "| rows reviewed (top by saved bits) | wrong labels fixed | task 1 after T4 | all seen after T4 | points gained per 1,000 reviews |", "|---|---|---|---|---|"]
+    lines = [
+        f"# Labelling budget against accuracy ({kind} noise {rate}%)",
+        "",
+        "| rows reviewed (top by saved bits) | wrong labels fixed | task 1 after T4 | all seen after T4 | points gained per 1,000 reviews |",
+        "|---|---|---|---|---|",
+    ]
     base = st.mean(r["t1_after_T4"] for r, _ in runs[0])
     for n in sorted(runs):
         rs = runs[n]
@@ -80,9 +90,13 @@ def markdown(runs, clean, kind, rate):
         fixed = st.mean(i["fixed"] for i in infos) if infos else 0
         t1 = [r["t1_after_T4"] for r, _ in rs]
         gain = f"{(st.mean(t1) - base) / (reviewed / 1000):.2f}" if reviewed else ""
-        lines.append(f"| {'0 (no review)' if n == 0 else f'{reviewed:,.0f}'} | {fixed:,.0f} | {mean_sd(t1)} | {mean_sd([r['all_after_T4'] for r, _ in rs])} | {gain} |")
+        lines.append(
+            f"| {'0 (no review)' if n == 0 else f'{reviewed:,.0f}'} | {fixed:,.0f} | {mean_sd(t1)} | {mean_sd([r['all_after_T4'] for r, _ in rs])} | {gain} |"
+        )
     if clean:
-        lines.append(f"| all wrong labels fixed (clean labels) | | {clean['t1_after_T4']:.1f} (n=1) | {clean['all_after_T4']:.1f} (n=1) | |")
+        lines.append(
+            f"| all wrong labels fixed (clean labels) | | {clean['t1_after_T4']:.1f} (n=1) | {clean['all_after_T4']:.1f} (n=1) | |"
+        )
     return "\n".join(lines) + "\n"
 
 

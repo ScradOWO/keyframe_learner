@@ -1,5 +1,6 @@
 """Tests for the keyframe memory's per-class offsets (--kf-bias pseudo and --kf-bias cal).
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-30. CS 7170 Advanced Perception."""
+
 import os
 import sys
 import tempfile
@@ -59,7 +60,9 @@ class MemoryBias(unittest.TestCase):
         space = KF.fit_object_space(np.concatenate([X1, X2]), 16)
         with tempfile.TemporaryDirectory() as tmp:
             plain = KF.KeyframeMemory(space, os.path.join(tmp, "a"), r=4, pool=10)
-            biased = KF.KeyframeMemory(space, os.path.join(tmp, "b"), r=4, pool=10, bias=True, bias_per_class=50)
+            biased = KF.KeyframeMemory(
+                space, os.path.join(tmp, "b"), r=4, pool=10, bias=True, bias_per_class=50
+            )
             for m in (plain, biased):
                 m.learn(0, X1, y1)
                 m.learn(1, X2, y2)
@@ -68,7 +71,9 @@ class MemoryBias(unittest.TestCase):
             seen = plain.seen
             diff = biased.scores(X1)[:, seen] - plain.scores(X1)[:, seen]
             np.testing.assert_allclose(diff, np.broadcast_to(biased.offsets[seen], diff.shape), atol=1e-3)
-            self.assertGreaterEqual(biased.bias_info["pseudo_acc_after"], biased.bias_info["pseudo_acc_before"] - 0.01)
+            self.assertGreaterEqual(
+                biased.bias_info["pseudo_acc_after"], biased.bias_info["pseudo_acc_before"] - 0.01
+            )
             self.assertEqual(B.count_bytes(biased.parts()) - B.count_bytes(plain.parts()), 10 * B.FLOAT_BYTES)
 
     def test_calibration_offsets_are_set_in_tune_only(self):

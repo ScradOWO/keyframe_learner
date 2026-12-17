@@ -18,6 +18,7 @@ Calibration images (id % 10 == 1), the test files, background and hard-negative 
 memory: it is re-fitted on the promoted folder, so compare it with the clean run to see what the promotion loop costs.
 DST/promotion.json records cluster purity, NMI, the share of boxes that got their true class, and the classes recovered.
 """
+
 import argparse
 import json
 import os
@@ -128,7 +129,11 @@ def name_cluster(true_labels, budget, rng):
     Returns:
         int, the class that most of the inspected members belong to.
     """
-    seen = true_labels if budget <= 0 or budget >= len(true_labels) else rng.choice(true_labels, budget, replace=False)
+    seen = (
+        true_labels
+        if budget <= 0 or budget >= len(true_labels)
+        else rng.choice(true_labels, budget, replace=False)
+    )
     values, counts = np.unique(seen, return_counts=True)
     return int(values[counts.argmax()])
 
@@ -158,6 +163,7 @@ def promote(src, dst, tasks=(2, 3, 4), k=20, budget=5, label_clusters=None, seed
     cal = np.array([int(i) % 10 == 1 for i in gid])
     new_lab, dropped = glab.copy(), np.zeros(len(glab), bool)
     per_task, all_true, all_got = [], [], []
+    # Cluster each task separately so later classes cannot affect earlier labels.
     for t in tasks:
         classes = list(range(NF.TASK_SIZE * (t - 1), NF.TASK_SIZE * t))
         rows = np.flatnonzero(~cal & np.isin(glab, classes))
@@ -180,18 +186,41 @@ def promote(src, dst, tasks=(2, 3, 4), k=20, budget=5, label_clusters=None, seed
         labelled = got >= 0
         all_true.append(glab[rows][labelled])
         all_got.append(got[labelled])
-        per_task.append({"task": t, "rows": len(rows), "clusters": len(order), "named": len(names), "purity": purity, "nmi": nmi,
-                         "rows_named": int(labelled.sum()), "rows_unlabelled": int((~labelled).sum()),
-                         "rows_right": int((got[labelled] == glab[rows][labelled]).sum()),
-                         "classes_recovered": len({n for n in names.values()} & set(glab[rows].tolist())), "classes": len(classes)})
+        per_task.append(
+            {
+                "task": t,
+                "rows": len(rows),
+                "clusters": len(order),
+                "named": len(names),
+                "purity": purity,
+                "nmi": nmi,
+                "rows_named": int(labelled.sum()),
+                "rows_unlabelled": int((~labelled).sum()),
+                "rows_right": int((got[labelled] == glab[rows][labelled]).sum()),
+                "classes_recovered": len({n for n in names.values()} & set(glab[rows].tolist())),
+                "classes": len(classes),
+            }
+        )
+    # Apply each object’s new label to its matching positive proposals.
     changed, dropped_pos, unmatched = NF.write_copy(src, dst, Xg, lg, gid, gbox, glab, new_lab, dropped)
     true, got = (np.concatenate(v) if v else np.zeros(0, int) for v in (all_true, all_got))
-    summary = {"source": os.path.abspath(src), "k": k, "budget": budget, "label_clusters": label_clusters, "seed": seed,
-               "tasks": list(tasks), "per_task": per_task,
-               "rows_named": int(len(true)), "rows_right": int((true == got).sum()),
-               "label_accuracy": float((true == got).mean()) if len(true) else None,
-               "gt_dropped": int(dropped.sum()), "gt_relabelled": int(((new_lab != glab) & ~dropped).sum()),
-               "pos_relabelled": changed, "pos_dropped": dropped_pos, "pos_unmatched": unmatched}
+    summary = {
+        "source": os.path.abspath(src),
+        "k": k,
+        "budget": budget,
+        "label_clusters": label_clusters,
+        "seed": seed,
+        "tasks": list(tasks),
+        "per_task": per_task,
+        "rows_named": int(len(true)),
+        "rows_right": int((true == got).sum()),
+        "label_accuracy": float((true == got).mean()) if len(true) else None,
+        "gt_dropped": int(dropped.sum()),
+        "gt_relabelled": int(((new_lab != glab) & ~dropped).sum()),
+        "pos_relabelled": changed,
+        "pos_dropped": dropped_pos,
+        "pos_unmatched": unmatched,
+    }
     with open(os.path.join(dst, "promotion.json"), "w") as f:
         json.dump(summary, f, indent=1)
     return summary
@@ -209,15 +238,26 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src")
     ap.add_argument("dst")
-    ap.add_argument("--k", type=int, default=20, help="clusters per task (the task has 20 classes; more = over-clustering)")
+    ap.add_argument(
+        "--k",
+        type=int,
+        default=20,
+        help="clusters per task (the task has 20 classes; more = over-clustering)",
+    )
     ap.add_argument("--budget", type=int, default=5, help="members the teacher looks at per cluster; 0 = all")
-    ap.add_argument("--tasks", default="2,3,4", help="tasks learned from cluster labels (task 1 stays ground truth)")
-    ap.add_argument("--label-clusters", type=int, default=None, help="name only this many biggest clusters per task")
+    ap.add_argument(
+        "--tasks", default="2,3,4", help="tasks learned from cluster labels (task 1 stays ground truth)"
+    )
+    ap.add_argument(
+        "--label-clusters", type=int, default=None, help="name only this many biggest clusters per task"
+    )
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     s = promote(a.src, a.dst, [int(t) for t in a.tasks.split(",")], a.k, a.budget, a.label_clusters, a.seed)
-    print(f"promoted tasks {a.tasks}: {s['rows_named']} boxes named, {s['rows_right']} right ({100 * (s['label_accuracy'] or 0):.1f}%), "
-          f"{s['gt_dropped']} left unlabelled; purity per task {[round(t.get('purity', 0), 3) for t in s['per_task']]} -> {a.dst}")
+    print(
+        f"promoted tasks {a.tasks}: {s['rows_named']} boxes named, {s['rows_right']} right ({100 * (s['label_accuracy'] or 0):.1f}%), "
+        f"{s['gt_dropped']} left unlabelled; purity per task {[round(t.get('purity', 0), 3) for t in s['per_task']]} -> {a.dst}"
+    )
 
 
 if __name__ == "__main__":

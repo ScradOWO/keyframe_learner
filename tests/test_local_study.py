@@ -1,6 +1,7 @@
 """Regression checks for the local ORE pilot and reporting.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import json
 import sys
 import tempfile
@@ -28,9 +29,19 @@ class LocalStudy(unittest.TestCase):
         """Reject pilot proposals and partial training even when test image IDs match."""
         cfg = dict(kf_K=768, kf_q=4, obj_train_shards=60, fixed_alpha=True)
         shards = {"q2_t1": list(range(312)), "q3_coco": list(range(1910))}
-        rows = [dict(task=t, learn_boxes=n, obj_alpha=.5, proposals=763155, method="keyframe_K768_r16_dl",
-                     threshold_rule="share", accept=.95, objectness="geom+feat")
-                for t, n in enumerate((37594, 109847, 109291, 132689), 1)]
+        rows = [
+            dict(
+                task=t,
+                learn_boxes=n,
+                obj_alpha=0.5,
+                proposals=763155,
+                method="keyframe_K768_r16_dl",
+                threshold_rule="share",
+                accept=0.95,
+                objectness="geom+feat",
+            )
+            for t, n in enumerate((37594, 109847, 109291, 132689), 1)
+        ]
         local_tables.check_explorer("fullwidth", cfg, shards, rows)
         with self.assertRaises(ValueError):
             local_tables.check_explorer("fullwidth", cfg, shards, rows[:-1])
@@ -75,8 +86,9 @@ class LocalStudy(unittest.TestCase):
             colab_worker.extract.check_config(str(folder), 50)
             rows = [[rec["id"], "G", 1, 0, 0, 0, 30, 40, -1, -1, -1]]
             masks = [json.dumps(dict(id=rec["id"], w=40, h=50, rle=[]))]
-            colab_worker.extract.write_shard(str(folder / key), rows, np.ones((1, 768)), masks,
-                                             dict(ids=[rec["id"]], rows=1))
+            colab_worker.extract.write_shard(
+                str(folder / key), rows, np.ones((1, 768)), masks, dict(ids=[rec["id"]], rows=1)
+            )
             dest = Path(tmp) / key
             with zipfile.ZipFile(colab_worker.checkpoint(folder, [key])) as z:
                 with self.assertRaises(ValueError):
@@ -91,7 +103,11 @@ class LocalStudy(unittest.TestCase):
 
     def test_full_test_reserves_training_and_calibration(self):
         """Expand only the published test IDs, without reusing non-test records."""
-        records = [dict(id="a", roles=["test"]), dict(id="b", roles=["val"]), dict(id="c", roles=["t1_train"])]
+        records = [
+            dict(id="a", roles=["test"]),
+            dict(id="b", roles=["val"]),
+            dict(id="c", roles=["t1_train"]),
+        ]
         missing = extend_test.missing_test_ids
         self.assertEqual(missing({"a", "d"}, records, ["a"]), ["d"])
         for bad in ("b", "c"):
@@ -173,6 +189,7 @@ class LocalStudy(unittest.TestCase):
         """With alpha=1 changing the novelty magnitude cannot reorder known boxes."""
         boxes = np.array([[1, 1, 4, 4], [1, 1, 4, 5]])
         for margins in ([1, 10], [10, 1]):
-            out = run.detect.make_detections_nv(["a","a"], boxes, np.zeros(2), np.array(margins),
-                                                1, obj=np.array([0.9, 0.6]), alpha=1)
+            out = run.detect.make_detections_nv(
+                ["a", "a"], boxes, np.zeros(2), np.array(margins), 1, obj=np.array([0.9, 0.6]), alpha=1
+            )
             np.testing.assert_array_equal(out["a"][0], boxes[:1])

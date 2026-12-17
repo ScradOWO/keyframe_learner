@@ -16,6 +16,7 @@ reads future labels, so it is analysis only and must never be used to choose any
 
 Writes results/<run_id>/objectness.csv.
 """
+
 import argparse
 import os
 import sys
@@ -38,7 +39,9 @@ KEEPS = (0.95, 0.9, 0.8)
 def main():
     """Compare proposal ranking features against the available object labels."""
     ap = argparse.ArgumentParser()
-    ap.add_argument("--train-shards", type=int, default=60, help="task-1 training shards used to fit the scorers")
+    ap.add_argument(
+        "--train-shards", type=int, default=60, help="task-1 training shards used to fit the scorers"
+    )
     ap.add_argument("--name", default="objectness_study")
     a = ap.parse_args()
     run_dir = runlog.start_run(a.name, vars(a), 0)
@@ -55,8 +58,11 @@ def main():
     obj = seen >= 0.5
     bg = (seen < 0.5) & (later < 0.5)
     unk = (later >= 0.5) & ~obj
-    print(f"train: {len(trP['image_id'])} proposals, {100 * tr_obj.mean():.1f}% objects | calibration: {len(caP['image_id'])} "
-          f"proposals, {obj.sum()} object, {bg.sum()} background, {unk.sum()} later-class ({time.time() - t0:.0f}s)", flush=True)
+    print(
+        f"train: {len(trP['image_id'])} proposals, {100 * tr_obj.mean():.1f}% objects | calibration: {len(caP['image_id'])} "
+        f"proposals, {obj.sum()} object, {bg.sum()} background, {unk.sum()} later-class ({time.time() - t0:.0f}s)",
+        flush=True,
+    )
 
     scores = {}
     # single geometric signals, sign set on the training images
@@ -66,20 +72,27 @@ def main():
         scores[f"single:{name}{'' if sign > 0 else ' (negated)'}"] = sign * gca[:, j].astype(np.float64)
     for kind in O.KINDS:
         t1 = time.time()
-        scores[f"model:{kind}"] = O.Objectness(kind).fit(trP, tr_obj, sizes, data.prep).score(caP, sizes, data.prep)
+        scores[f"model:{kind}"] = (
+            O.Objectness(kind).fit(trP, tr_obj, sizes, data.prep).score(caP, sizes, data.prep)
+        )
         print(f"fit {kind} in {time.time() - t1:.0f}s", flush=True)
     # reference: the NCM novelty score the baselines already use (best class score), learned on task-1 boxes
     X, y = data.learning_set(data.read_queue("q2_t1", "G"), roles, 0)
     ncm = M.NCM()
     ncm.learn(0, data.prep(X), y)
-    scores["reference:ncm_best_score"] = np.concatenate([ncm.scores(data.prep(caP["feat"][i:i + 16384])).max(1)
-                                                         for i in range(0, len(caP["feat"]), 16384)])
+    scores["reference:ncm_best_score"] = np.concatenate(
+        [ncm.scores(data.prep(caP["feat"][i : i + 16384])).max(1) for i in range(0, len(caP["feat"]), 16384)]
+    )
 
     rows = []
     ob = obj | bg
     for name, s in scores.items():
-        row = {"signal": name, "auc_obj_vs_bg": O.auc(s[ob], obj[ob]), "ap_obj_vs_bg": O.average_precision(s[ob], obj[ob]),
-               "base_rate_obj": float(obj[ob].mean())}
+        row = {
+            "signal": name,
+            "auc_obj_vs_bg": O.auc(s[ob], obj[ob]),
+            "ap_obj_vs_bg": O.average_precision(s[ob], obj[ob]),
+            "base_rate_obj": float(obj[ob].mean()),
+        }
         for k in KEEPS:
             thr = O.keep_threshold(s, obj, k)
             kept = s >= thr
@@ -87,9 +100,12 @@ def main():
             row[f"keep{k}_kept_bg"] = float(kept[bg].mean())
             row[f"keep{k}_kept_later_obj"] = float(kept[unk].mean()) if unk.any() else None
         rows.append(row)
-        print(f"{name:<34} AUC {row['auc_obj_vs_bg']:.3f}  AP {row['ap_obj_vs_bg']:.3f}  | keep 90% of objects: "
-              f"{100 * row['keep0.9_kept_all']:.0f}% of proposals, {100 * row['keep0.9_kept_bg']:.0f}% of background, "
-              f"{100 * (row['keep0.9_kept_later_obj'] or 0):.0f}% of later-class objects", flush=True)
+        print(
+            f"{name:<34} AUC {row['auc_obj_vs_bg']:.3f}  AP {row['ap_obj_vs_bg']:.3f}  | keep 90% of objects: "
+            f"{100 * row['keep0.9_kept_all']:.0f}% of proposals, {100 * row['keep0.9_kept_bg']:.0f}% of background, "
+            f"{100 * (row['keep0.9_kept_later_obj'] or 0):.0f}% of later-class objects",
+            flush=True,
+        )
     runlog.write_metrics(run_dir, rows, "objectness.csv")
     print(f"done in {time.time() - t0:.0f}s; {run_dir}/objectness.csv")
 

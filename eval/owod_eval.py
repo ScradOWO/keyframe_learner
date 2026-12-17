@@ -4,22 +4,20 @@ Authors: Atharva Keskar, Romit Basak, Darshan Kedari
 Date: 2026-11-24
 CS 7170 Advanced Perception
 
-The numbers come from ORE's own code, vendored unchanged in `eval/ore_ref/pascal_voc_evaluation.py` (commit in
-`eval/splits/ore_m_owodb/SOURCE_COMMIT.txt`). That file imports detectron2, fvcore, matplotlib and torch only for plumbing
-(dataset registry, multi-GPU gather, file opening, Weibull energy fit). This wrapper supplies small stand-ins for those,
-loads the vendored file, and calls its `voc_eval` per class and its `compute_WI_at_many_recall_level` method. No metric
-is reimplemented here: the aggregation below only averages the per-class values `voc_eval` returns, the way
-`PascalVOCDetectionEvaluator.evaluate` does, and `tests/test_owod_eval.py` checks that against the evaluator's own log.
+We call ORE's evaluation functions in eval/ore_ref/pascal_voc_evaluation.py unchanged.
+This wrapper supplies the file and single-process interfaces the evaluator expects.
+It calls voc_eval for each class and compute_WI_at_many_recall_level for Wilderness Impact.
+The tests in tests/test_owod_eval.py compare our aggregation with the evaluator's own log.
 
 Detections for one image are boxes (x1 y1 x2 y2, 0-based continuous pixels), scores, and labels in ORE class order
 (0..79 known-class indices, 80 = unknown). The evaluator adds 1 to xmin and ymin when it writes detections, as ORE does.
 """
+
 import importlib.util
 import logging
 import os
 import sys
 import types
-from collections import defaultdict
 
 import numpy as np
 
@@ -28,14 +26,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "pipeline"))
 import common as C
 
 NUM_CLASSES = len(C.CLASSES) + 1  # 80 classes + unknown
-WI_RECALL = 0.8                   # the recall level at which ORE-style tables report Wilderness Impact
+WI_RECALL = 0.8  # the recall level at which ORE-style tables report Wilderness Impact
 
 
 def _install_stubs():
     """Insert minimal stand-ins for the packages the vendored file imports for plumbing only."""
-    if not hasattr(np, "bool"):  # removed in numpy 1.24; the vendored file still writes np.bool
+    if "bool" not in vars(np):  # removed in numpy 1.24; the vendored file still writes np.bool
         np.bool = bool
-    if not hasattr(np, "str"):
+    if "str" not in vars(np):
         np.str = str
 
     def mod(name, **attrs):
@@ -87,7 +85,9 @@ def ore_module():
     global _ORE
     if _ORE is None:
         _install_stubs()
-        spec = importlib.util.spec_from_file_location("ore_ref_pkg.pascal_voc_evaluation", os.path.join(HERE, "ore_ref", "pascal_voc_evaluation.py"))
+        spec = importlib.util.spec_from_file_location(
+            "ore_ref_pkg.pascal_voc_evaluation", os.path.join(HERE, "ore_ref", "pascal_voc_evaluation.py")
+        )
         _ORE = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = _ORE
         spec.loader.exec_module(_ORE)
@@ -143,8 +143,15 @@ def evaluate_owod(dets, task, ann_dir, imageset_file, dedupe=False, log=None):
         per_class[classname] = out
         return out
 
-    cls = type("RecordingEvaluator", (mod.PascalVOCDetectionEvaluator,), {
-        "compute_WI_at_many_recall_level": lambda self, *a: wi_box.setdefault("wi", mod.PascalVOCDetectionEvaluator.compute_WI_at_many_recall_level(self, *a))})
+    cls = type(
+        "RecordingEvaluator",
+        (mod.PascalVOCDetectionEvaluator,),
+        {
+            "compute_WI_at_many_recall_level": lambda self, *a: wi_box.setdefault(
+                "wi", mod.PascalVOCDetectionEvaluator.compute_WI_at_many_recall_level(self, *a)
+            )
+        },
+    )
     ev.__class__ = cls
     mod.voc_eval = recording_voc_eval
     try:
@@ -157,7 +164,8 @@ def evaluate_owod(dets, task, ann_dir, imageset_file, dedupe=False, log=None):
     ap = np.array([per_class[n][2] * 100 for n in names])
     rec_last = np.array([per_class[n][0][-1] * 100 if len(per_class[n][0]) else 0.0 for n in names])
     res = {
-        "task": task + 1, "n_known": n_seen,
+        "task": task + 1,
+        "n_known": n_seen,
         "known_map50": float(np.mean(ap[:n_seen])),
         "prev_map50": float(np.mean(ap[:n_prev])) if n_prev else None,
         "curr_map50": float(np.mean(ap[n_prev:n_seen])),

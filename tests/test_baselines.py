@@ -1,5 +1,6 @@
 """Tests for the baselines: cache reading, what a task may learn from, the learners, and the detection rule.
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-24. CS 7170 Advanced Perception."""
+
 import os
 import sys
 import tempfile
@@ -25,6 +26,7 @@ except FileNotFoundError:
 
 try:
     import torch  # noqa: F401
+
     HAVE_TORCH = True
 except ImportError:
     HAVE_TORCH = False
@@ -33,9 +35,14 @@ except ImportError:
 def gt_rows(ids, labels, difficult=None, d=768, seed=0):
     """Ground-truth rows in the shape data.read_queue returns."""
     n = len(ids)
-    return {"image_id": np.array(ids), "kind": np.array(["G"] * n), "label": np.array(labels),
-            "difficult": np.zeros(n, int) if difficult is None else np.array(difficult),
-            "box": np.zeros((n, 4), np.float32), "feat": np.random.default_rng(seed).standard_normal((n, d)).astype(np.float16)}
+    return {
+        "image_id": np.array(ids),
+        "kind": np.array(["G"] * n),
+        "label": np.array(labels),
+        "difficult": np.zeros(n, int) if difficult is None else np.array(difficult),
+        "box": np.zeros((n, 4), np.float32),
+        "feat": np.random.default_rng(seed).standard_normal((n, d)).astype(np.float16),
+    }
 
 
 def blobs(classes, per=40, d=768, sep=6.0, seed=0):
@@ -52,12 +59,16 @@ class CacheReader(unittest.TestCase):
         """Ignore partial shards until their completion marker appears."""
         sys.path.insert(0, os.path.join(REPO, "pipeline"))
         import extract
+
         with tempfile.TemporaryDirectory() as root:
             q = os.path.join(root, "q")
             os.makedirs(q)
             F = np.random.randn(3, 768).astype(np.float16)
-            rows = [["a", "P", -1, 0, 1, 2, 30, 40, 0.9, 500, 0], ["a", "G", 14, 1, 1.0, 2.0, 30.0, 40.0, -1, -1, -1],
-                    ["b", "P", -1, 0, 5, 6, 70, 80, 0.8, 900, 0]]
+            rows = [
+                ["a", "P", -1, 0, 1, 2, 30, 40, 0.9, 500, 0],
+                ["a", "G", 14, 1, 1.0, 2.0, 30.0, 40.0, -1, -1, -1],
+                ["b", "P", -1, 0, 5, 6, 70, 80, 0.8, 900, 0],
+            ]
             extract.write_shard(os.path.join(q, "000000"), rows, F, ["{}"], {})
             extract.write_shard(os.path.join(q, "000001"), rows, F, ["{}"], {})
             os.remove(os.path.join(q, "000001.done"))  # an unfinished shard must be ignored
@@ -71,7 +82,7 @@ class CacheReader(unittest.TestCase):
     def test_prep_rms_one(self):
         """Check unit root-mean-square feature scaling."""
         X = data.prep(np.random.randn(5, 768) * 7)
-        np.testing.assert_allclose(np.sqrt((X ** 2).mean(1)), 1, rtol=1e-5)
+        np.testing.assert_allclose(np.sqrt((X**2).mean(1)), 1, rtol=1e-5)
 
 
 class LearningSet(unittest.TestCase):
@@ -79,11 +90,22 @@ class LearningSet(unittest.TestCase):
 
     def test_only_current_task_classes_and_images(self):
         """Keep only labels and images authorized for the current task."""
-        roles = {"i1": ["t1_train"], "i2": ["t2_train"], "i3": ["t1_train", "val"], "i4": ["t1_train", "test"], "i5": ["t1_train", "t2_train"]}
-        gt = gt_rows(["i1", "i1", "i1", "i2", "i3", "i4", "i5", "i5", "i1"], [3, 25, 70, 25, 3, 3, 4, 30, 5],
-                     difficult=[0, 0, 0, 0, 0, 0, 0, 0, 1])
+        roles = {
+            "i1": ["t1_train"],
+            "i2": ["t2_train"],
+            "i3": ["t1_train", "val"],
+            "i4": ["t1_train", "test"],
+            "i5": ["t1_train", "t2_train"],
+        }
+        gt = gt_rows(
+            ["i1", "i1", "i1", "i2", "i3", "i4", "i5", "i5", "i1"],
+            [3, 25, 70, 25, 3, 3, 4, 30, 5],
+            difficult=[0, 0, 0, 0, 0, 0, 0, 0, 1],
+        )
         X, y = data.learning_set(gt, roles, 0)
-        self.assertEqual(sorted(y.tolist()), [3, 4])  # not 25/70/30 (later classes), not val/test images, not difficult
+        self.assertEqual(
+            sorted(y.tolist()), [3, 4]
+        )  # not 25/70/30 (later classes), not val/test images, not difficult
         X, y = data.learning_set(gt, roles, 1)
         self.assertEqual(sorted(y.tolist()), [25, 30])  # task-2 classes in task-2 images only
         self.assertEqual(len(X), 2)
@@ -197,14 +219,18 @@ class Detection(unittest.TestCase):
         S[:, 0] = [5.0, 3.0]  # both known; the first has the higher class score
         boxes = np.array([[0, 0, 10, 10], [50, 50, 60, 60]], np.float32)
         obj = np.array([0.1, 0.9])
+
         def conf_by_box(alpha):
             """Index confidence by box so the test can compare different detection orders."""
             b, c, l = detect.make_detections(["a", "a"], boxes, S, 2.0, 1.0, obj=obj, alpha=alpha)["a"]
             self.assertTrue((l == 0).all())  # labels never change
-            return {int(x1): v for (x1, _, _, _), v in zip(b, c)}  # output is sorted by confidence, so key by box
+            return {
+                int(x1): v for (x1, _, _, _), v in zip(b, c)
+            }  # output is sorted by confidence, so key by box
+
         plain, mixed = conf_by_box(0.0), conf_by_box(0.75)
         self.assertGreater(plain[0], plain[50])  # alpha 0 ignores objectness
-        self.assertLess(mixed[0], mixed[50])     # objectness reorders them
+        self.assertLess(mixed[0], mixed[50])  # objectness reorders them
         self.assertTrue(all(0 < v <= 1 for v in mixed.values()))
 
     def test_known_unknown_split(self):
@@ -229,7 +255,13 @@ class KeyframeMemoryTests(unittest.TestCase):
 
     def test_object_space_reads_only_task1_training_images(self):
         """Exclude calibration, test and later tasks from PCA training."""
-        roles = {"a": ["t1_train"], "b": ["t1_train", "val"], "c": ["test"], "d": ["t2_train"], "e": ["t1_train", "test"]}
+        roles = {
+            "a": ["t1_train"],
+            "b": ["t1_train", "val"],
+            "c": ["test"],
+            "d": ["t2_train"],
+            "e": ["t1_train", "test"],
+        }
         P = {"image_id": np.array(["a", "b", "c", "d", "e", "a"])}
         self.assertEqual(KF.space_rows(P, roles).tolist(), [True, False, False, False, False, True])
 
@@ -240,7 +272,11 @@ class KeyframeMemoryTests(unittest.TestCase):
         Q = KF.project(X, space)
         self.assertEqual(Q.shape, (len(X), 9))
         Xc = X - space["mean"]
-        np.testing.assert_allclose(Q[:, :8].astype(np.float64) ** 2 @ np.ones(8) + Q[:, 8], (Xc.astype(np.float64) ** 2).sum(1), rtol=1e-3)
+        np.testing.assert_allclose(
+            Q[:, :8].astype(np.float64) ** 2 @ np.ones(8) + Q[:, 8],
+            (Xc.astype(np.float64) ** 2).sum(1),
+            rtol=1e-3,
+        )
         self.assertGreater(space["s2_off"], 0)
 
     def test_full_dimension_space_is_the_identity(self):
@@ -292,7 +328,7 @@ class HeldoutThreshold(unittest.TestCase):
         """Check that folds hide a quarter of each task."""
         f = detect.heldout_folds(seed=0)
         for t in range(4):
-            self.assertEqual(np.bincount(f[20 * t:20 * (t + 1)], minlength=4).tolist(), [5, 5, 5, 5])
+            self.assertEqual(np.bincount(f[20 * t : 20 * (t + 1)], minlength=4).tolist(), [5, 5, 5, 5])
         np.testing.assert_array_equal(f, detect.heldout_folds(seed=0))
 
     def test_share_separates_known_from_hidden(self):

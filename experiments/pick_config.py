@@ -16,6 +16,7 @@ configuration's calibration accuracy on ground-truth boxes against nearest class
 scorer: the scorer with the higher calibration known mAP averaged over methods and tasks wins.
 The choice is printed and written as JSON to --out.
 """
+
 import argparse
 import csv
 import glob
@@ -55,7 +56,13 @@ def best_alpha(rows):
 
 def pick_memory(run_dirs):
     """Memory configuration with the best calibration known mAP (mean over scorers), plus the NCM gate."""
-    score, size, acc, ncm_acc, where = defaultdict(list), {}, defaultdict(list), defaultdict(list), defaultdict(list)
+    score, size, acc, ncm_acc, where = (
+        defaultdict(list),
+        {},
+        defaultdict(list),
+        defaultdict(list),
+        defaultdict(list),
+    )
     for d in run_dirs:
         for (method, task), r in best_alpha(rows_of(d)).items():
             if task != 1:
@@ -64,23 +71,37 @@ def pick_memory(run_dirs):
                 score[method].append(r["cal_known_map50"])
                 size[method] = r["bytes"]
                 acc[method].append(r["cal_gt_acc_seen"])
-                where[method].append((os.path.basename(d), r["objectness"], r["obj_alpha"], r["cal_known_map50"]))
+                where[method].append(
+                    (os.path.basename(d), r["objectness"], r["obj_alpha"], r["cal_known_map50"])
+                )
             elif method == "ncm":
                 ncm_acc[r["objectness"]].append(r["cal_gt_acc_seen"])
     if not score:
         raise SystemExit("no keyframe rows found")
     table = sorted(((sum(v) / len(v), -size[m], m) for m, v in score.items()), reverse=True)
     for s, neg_bytes, m in table:
-        print(f"{m:32s} cal known mAP {s:6.2f}  bytes {-neg_bytes:>12.0f}  cal GT acc {sum(acc[m]) / len(acc[m]):6.2f}")
+        print(
+            f"{m:32s} cal known mAP {s:6.2f}  bytes {-neg_bytes:>12.0f}  cal GT acc {sum(acc[m]) / len(acc[m]):6.2f}"
+        )
     chosen = table[0][2]
     k, r, g = re.match(r"keyframe_K(\d+)_r(\d+)_(\w+)", chosen).groups()
     all_ncm = [v for vs in ncm_acc.values() for v in vs]
     gate = None
     if all_ncm:
-        gate = {"memory_cal_gt_acc": sum(acc[chosen]) / len(acc[chosen]), "ncm_cal_gt_acc": sum(all_ncm) / len(all_ncm)}
+        gate = {
+            "memory_cal_gt_acc": sum(acc[chosen]) / len(acc[chosen]),
+            "ncm_cal_gt_acc": sum(all_ncm) / len(all_ncm),
+        }
         gate["passed"] = gate["memory_cal_gt_acc"] >= gate["ncm_cal_gt_acc"]
-    return {"method": chosen, "K": int(k), "r": int(r), "growth": g, "cal_known_map50": table[0][0], "runs": where[chosen],
-            "gate": gate}
+    return {
+        "method": chosen,
+        "K": int(k),
+        "r": int(r),
+        "growth": g,
+        "cal_known_map50": table[0][0],
+        "runs": where[chosen],
+        "gate": gate,
+    }
 
 
 def pick_scorer(run_dirs):
@@ -90,8 +111,14 @@ def pick_scorer(run_dirs):
         best = best_alpha(rows_of(d))
         kind = next(iter(best.values()))["objectness"]
         vals = [r["cal_known_map50"] for r in best.values()]
-        out[kind] = {"run": os.path.basename(d), "mean_cal_known_map50": sum(vals) / len(vals), "cells": len(vals)}
-        print(f"{kind:10s} mean cal known mAP {out[kind]['mean_cal_known_map50']:.3f} over {len(vals)} (method, task) cells")
+        out[kind] = {
+            "run": os.path.basename(d),
+            "mean_cal_known_map50": sum(vals) / len(vals),
+            "cells": len(vals),
+        }
+        print(
+            f"{kind:10s} mean cal known mAP {out[kind]['mean_cal_known_map50']:.3f} over {len(vals)} (method, task) cells"
+        )
     chosen = max(out, key=lambda k: out[k]["mean_cal_known_map50"])
     return {"objectness": chosen, "candidates": out}
 

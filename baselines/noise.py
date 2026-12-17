@@ -14,6 +14,7 @@ Exactly round(p * n) rows are chosen without replacement (seeded) and then, by k
 Labels stay inside the task's own classes, so the memory's task-file check (every label allowed) still passes. The test
 images, calibration boxes and proposals are never touched; only what a method learns from changes.
 """
+
 import numpy as np
 
 KINDS = ("uniform", "nearest", "missing")
@@ -59,9 +60,18 @@ def corrupt_labels(X, y, classes, p, kind="uniform", seed=0):
     if n and not np.isin(y, classes).all():
         raise ValueError("a label lies outside the task's classes")
     n_bad = int(round(p * n))
-    info = {"kind": kind, "p": float(p), "rows": n, "corrupted": n_bad, "kept": n, "index": np.zeros(0, int), "confusion": {}}
+    info = {
+        "kind": kind,
+        "p": float(p),
+        "rows": n,
+        "corrupted": n_bad,
+        "kept": n,
+        "index": np.zeros(0, int),
+        "confusion": {},
+    }
     if n_bad == 0:
         return X.copy(), y.copy(), info
+    # Select once so all corruption modes affect the same rows for a given seed.
     rng = np.random.default_rng(seed)
     idx = np.sort(rng.choice(n, n_bad, replace=False))
     info["index"] = idx
@@ -85,7 +95,7 @@ def corrupt_labels(X, y, classes, p, kind="uniform", seed=0):
         U = _unit_rms(X)
         means = np.stack([U[y == c].mean(0) for c in present])
         d = ((U[idx, None, :] - means[None, :, :]) ** 2).sum(2)  # n_bad x classes
-        d[y[idx, None] == present[None, :]] = np.inf              # never its own class
+        d[y[idx, None] == present[None, :]] = np.inf  # never its own class
         y2[idx] = present[d.argmin(1)]
     for a, b in zip(y[idx].tolist(), y2[idx].tolist()):
         key = f"{a}->{b}"

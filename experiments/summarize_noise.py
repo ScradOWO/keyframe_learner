@@ -11,6 +11,7 @@ Reads the run folders written by scripts/slurm/noise_sweep.sh, named <time>_nois
 calibration known mAP, as in the runs, and the table cell is the mean +- sample standard deviation over seeds at the last
 task that every run reached. The clean column is shared by all noise kinds. Each table names the run folders it used.
 """
+
 import argparse
 import glob
 import math
@@ -22,12 +23,14 @@ from pick_config import best_alpha, rows_of
 
 NAME = re.compile(r"^\d{8}-\d{6}_noise_(kf|base)_(clean|(uniform|nearest|missing)_p(\d+))_s(\d+)$")
 
-METRICS = [("known_map50", "Known mAP50 (all classes seen so far)"),
-           ("prev_map50", "Previously-known mAP50 (forgetting; tasks 2 and later)"),
-           ("u_recall", "U-Recall"),
-           ("gt_acc_seen", "Closed-set accuracy on ground-truth test boxes, seen classes (%)"),
-           ("bytes", "Stored bytes"),
-           ("n_keyframes", "Keyframes (keyframe memory only)")]
+METRICS = [
+    ("known_map50", "Known mAP50 (all classes seen so far)"),
+    ("prev_map50", "Previously-known mAP50 (forgetting; tasks 2 and later)"),
+    ("u_recall", "U-Recall"),
+    ("gt_acc_seen", "Closed-set accuracy on ground-truth test boxes, seen classes (%)"),
+    ("bytes", "Stored bytes"),
+    ("n_keyframes", "Keyframes (keyframe memory only)"),
+]
 
 
 def find_runs(results):
@@ -50,7 +53,9 @@ def collect(newest):
     for (group, kind, rate, seed), d in sorted(newest.items()):
         best = best_alpha(rows_of(d))
         for (method, task), r in best.items():
-            last_task[(group, kind, rate, seed, method)] = max(task, last_task.get((group, kind, rate, seed, method), 0))
+            last_task[(group, kind, rate, seed, method)] = max(
+                task, last_task.get((group, kind, rate, seed, method), 0)
+            )
         for (method, task), r in best.items():
             if task != last_task[(group, kind, rate, seed, method)]:
                 continue
@@ -101,6 +106,7 @@ def tables(data, used):
 
 
 def main():
+    """Summarize the latest matching runs and optionally write the Markdown table."""
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
     ap.add_argument("--out", default=None)

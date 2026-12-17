@@ -1,5 +1,5 @@
 """Tests for the extraction cache writer and crop recipe. Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-11-24. CS 7170 Advanced Perception."""
-import json
+
 import os
 import sys
 import tempfile
@@ -18,8 +18,11 @@ class CacheWriter(unittest.TestCase):
         """Check that a completed shard can be read back in row order."""
         with tempfile.TemporaryDirectory() as d:
             F = np.random.randn(3, 768).astype(np.float16)
-            rows = [["a", "P", -1, 0, 1, 2, 30, 40, 0.9, 500, 0], ["a", "G", 14, 0, 1.0, 2.0, 30.0, 40.0, -1, -1, -1],
-                    ["b", "P", -1, 0, 5, 6, 70, 80, 0.8, 900, 0]]
+            rows = [
+                ["a", "P", -1, 0, 1, 2, 30, 40, 0.9, 500, 0],
+                ["a", "G", 14, 0, 1.0, 2.0, 30.0, 40.0, -1, -1, -1],
+                ["b", "P", -1, 0, 5, 6, 70, 80, 0.8, 900, 0],
+            ]
             base = os.path.join(d, "000000")
             X.write_shard(base, rows, F, ['{"id":"a"}', '{"id":"b"}'], {"shard": 0})
             self.assertTrue(os.path.exists(base + ".done"))

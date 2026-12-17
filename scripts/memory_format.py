@@ -1,10 +1,11 @@
 """Atharva Keskar, Romit Basak, Darshan Kedari · 2026-12-15 · CS 7170 Advanced Perception
-Read and score the KFM1 checkpoints used by the local COCO studies.
-Extracted from memory_format.py and coco_detect.py at f348956.
+Decode the COCO crop checkpoints and validate each keyframe before scoring.
 """
+
 import struct
 
 import numpy as np
+
 
 def read_patches(data):
     """Read validated anchors, axes, variances and class priors."""
@@ -39,7 +40,11 @@ def read_patches(data):
         mu = vectors(1)[0]
         lam = array(rank, "<f4")
         u = vectors(rank)
-        if s2 <= 0 or (lam <= 0).any() or not all(np.isfinite(v).all() for v in (mu, u, lam, s2, logdet, prior)):
+        if (
+            s2 <= 0
+            or (lam <= 0).any()
+            or not all(np.isfinite(v).all() for v in (mu, u, lam, s2, logdet, prior))
+        ):
             raise ValueError("invalid keyframe parameters")
         patches.append((label, s2, logdet, prior, mu, lam, u))
     if offset != len(data):

@@ -1,6 +1,7 @@
 """Build a local subset of the published ORE lists in the shared cache format.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import argparse
 import hashlib
 import json
@@ -29,8 +30,10 @@ def selection():
         if role != "val":
             ids -= val
         voc = sorted(i for i in ids if C.image_source(i) == "voc07")
-        coco = sorted((i for i in ids if C.image_source(i) == "coco"), key=lambda i: hashlib.sha256(i.encode()).digest())
-        for i in voc + coco[:1000 if role == "val" else 1500]:
+        coco = sorted(
+            (i for i in ids if C.image_source(i) == "coco"), key=lambda i: hashlib.sha256(i.encode()).digest()
+        )
+        for i in voc + coco[: 1000 if role == "val" else 1500]:
             roles.setdefault(i, []).append(role)
     return roles, test
 
@@ -43,7 +46,9 @@ def fetch(i):
     tmp = path.with_suffix(".part")
     for attempt in range(4):
         try:
-            with urlopen("https://s3.amazonaws.com/images.cocodataset.org/train2017/" + path.name, timeout=25) as f:
+            with urlopen(
+                "https://s3.amazonaws.com/images.cocodataset.org/train2017/" + path.name, timeout=25
+            ) as f:
                 tmp.write_bytes(f.read())
             with Image.open(tmp) as img:
                 img.load()
@@ -52,7 +57,7 @@ def fetch(i):
         except OSError:
             if attempt == 3:
                 raise
-            time.sleep(2 ** attempt)
+            time.sleep(2**attempt)
 
 
 def download():
@@ -67,10 +72,10 @@ def download():
                 print(n, flush=True)
 
 
-
 def proposals(roles, test):
     """Recover original image IDs, checking each cached feature against its mask."""
     import numpy as np
+
     result = {}
     for ds in ("voc", "coco"):
         root = ROOT / ds
@@ -131,20 +136,22 @@ def build(device):
                 q = "q0_test" if "test" in r else "q1_val"
             else:
                 q = "q2_t1" if "t1_train" in r else "q3_coco"
-                boxes = [g for g in boxes if f"t{1 + g['cls']//20}_train" in r]
+                boxes = [g for g in boxes if f"t{1 + g['cls'] // 20}_train" in r]
             rec = dict(id=i, roles=r, w=w, h=h, source=C.image_source(i), file=file)
             print(json.dumps(rec), file=f)
             queues[q].append((rec, boxes))
-    print("images", {k:len(v) for k,v in queues.items()}, flush=True)
+    print("images", {k: len(v) for k, v in queues.items()}, flush=True)
     # Reuse cached proposals and encode the additional labeled crops.
-    model = AutoModel.from_pretrained(C.DINO_MODEL, local_files_only=True, dtype=torch.float16).to(device).eval()
+    model = (
+        AutoModel.from_pretrained(C.DINO_MODEL, local_files_only=True, dtype=torch.float16).to(device).eval()
+    )
     for q, records in queues.items():
         path = PILOT / "cache" / q
         extract.check_config(str(path), 50)
         for j in range(0, len(records), 50):
-            chunk = records[j:j+50]
+            chunk = records[j : j + 50]
             ids = [r["id"] for r, _ in chunk]
-            base = str(path / f"{j//50:06d}")
+            base = str(path / f"{j // 50:06d}")
             if Path(base + ".done").exists():
                 if json.loads(Path(base + ".done").read_text())["ids"] != ids:
                     raise ValueError("pilot selection changed, use a fresh cache")
@@ -167,8 +174,8 @@ def build(device):
                 parts.append(features)
                 masks.append(json.dumps(dict(id=i, rle=p["rle"])))
                 for k, (x, y, w, h) in enumerate(p["boxes"]):
-                    rows.append([i, "P", -1, 0, x, y, x+w, y+h, p["score"][k], p["area"][k], k])
-            extract.write_shard(base, rows, np.concatenate(parts), masks, {"ids":ids, "pilot":True})
+                    rows.append([i, "P", -1, 0, x, y, x + w, y + h, p["score"][k], p["area"][k], k])
+            extract.write_shard(base, rows, np.concatenate(parts), masks, {"ids": ids, "pilot": True})
             if j % 500 == 0:
                 print(q, j, flush=True)
 

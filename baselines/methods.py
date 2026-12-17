@@ -14,6 +14,7 @@ Every learner has the same interface, so the keyframe memory can be dropped in n
 The score of the best class doubles as the novelty signal for the unknown rule in detect.py (low best score = unknown),
 so no method has a separate unknown head.
 """
+
 import os
 import sys
 
@@ -31,6 +32,7 @@ NEG = -np.inf
 def get_torch():
     """Import torch lazily so the numpy-only learners work without it."""
     import torch
+
     return torch
 
 
@@ -49,6 +51,7 @@ def mask_unseen(S, seen):
 
 class Learner:
     """Shared bookkeeping: which classes have been learned so far."""
+
     name = "learner"
 
     def __init__(self):
@@ -68,6 +71,7 @@ class Learner:
 
 class NCM(Learner):
     """Nearest class mean. Keeps one mean and one count per class; score is minus the squared distance to the class mean."""
+
     name = "ncm"
 
     def __init__(self):
@@ -101,6 +105,7 @@ class SLDA(Learner):
     """Streaming LDA with a shared covariance. Each example updates class sums and one running second-moment matrix, then
     is forgotten, so the covariance equals the one computed from all data seen so far. Shrinkage `eps` pulls it toward a
     scaled identity; it is chosen on calibration boxes."""
+
     name = "slda"
     EPS_GRID = (1e-4, 1e-2, 0.1, 0.5)
 
@@ -160,6 +165,7 @@ class SLDA(Learner):
 
 class OneNN(Learner):
     """1-nearest-neighbour. Keeps every training example; score of a class is minus the distance to its nearest example."""
+
     name = "knn"
 
     def __init__(self, device=None):
@@ -184,9 +190,9 @@ class OneNN(Learner):
         best = torch.full((len(q), N_CLASSES), float("inf"), device=self.device)
         q2 = (q * q).sum(1, keepdim=True)
         for i in range(0, len(self.X), 65536):
-            xs = self.X[i:i + 65536].float()
+            xs = self.X[i : i + 65536].float()
             d2 = q2 - 2 * q @ xs.T + (xs * xs).sum(1)[None]
-            idx = self.y[i:i + 65536].expand(len(q), -1)
+            idx = self.y[i : i + 65536].expand(len(q), -1)
             best.scatter_reduce_(1, idx, d2, "amin")
         S = -best.clamp_min(0).sqrt().cpu().numpy()
         return mask_unseen(S, self.seen)
@@ -209,13 +215,24 @@ class LinearHead(Learner):
         super().__init__()
         assert mode in ("joint", "ft", "replay")
         assert mode != "replay" or budget_bytes, "replay needs a byte budget"
-        self.mode, self.budget, self.epochs, self.wd, self.lr, self.seed = mode, budget_bytes, epochs, wd, lr, seed
+        self.mode, self.budget, self.epochs, self.wd, self.lr, self.seed = (
+            mode,
+            budget_bytes,
+            epochs,
+            wd,
+            lr,
+            seed,
+        )
         self.device = device or pick_device()
-        self.name = {"joint": "linear_joint", "ft": "linear_ft", "replay": f"linear_replay_{(budget_bytes or 0) / 10**6:.12g}MB"}[mode]
+        self.name = {
+            "joint": "linear_joint",
+            "ft": "linear_ft",
+            "replay": f"linear_replay_{(budget_bytes or 0) / 10**6:.12g}MB",
+        }[mode]
         self.rng = np.random.default_rng(seed)
         self.W = None
-        self.all_X, self.all_y = [], []      # joint only
-        self.buf = {}                        # replay only: class -> (X, y) exemplars
+        self.all_X, self.all_y = [], []  # joint only
+        self.buf = {}  # replay only: class -> (X, y) exemplars
 
     def _head(self):
         """Initialize the classifier on the chosen device."""
@@ -227,7 +244,7 @@ class LinearHead(Learner):
         """AdamW on softmax cross-entropy over the seen classes (unseen logits masked out)."""
         torch = get_torch()
         g = torch.Generator(device="cpu").manual_seed(self.seed)
-        Xt = torch.as_tensor(X, dtype=torch.float32, device=self.device) / D ** 0.5
+        Xt = torch.as_tensor(X, dtype=torch.float32, device=self.device) / D**0.5
         yt = torch.as_tensor(y, dtype=torch.long, device=self.device)
         mask = torch.full((N_CLASSES,), float("-inf"), device=self.device)
         mask[self.seen] = 0
@@ -235,7 +252,7 @@ class LinearHead(Learner):
         for _ in range(self.epochs):
             perm = torch.randperm(len(Xt), generator=g).to(self.device)
             for i in range(0, len(Xt), 1024):
-                j = perm[i:i + 1024]
+                j = perm[i : i + 1024]
                 loss = torch.nn.functional.cross_entropy(self.W(Xt[j]) + mask, yt[j])
                 opt.zero_grad()
                 loss.backward()
@@ -276,7 +293,7 @@ class LinearHead(Learner):
         """Return logits for the classes the head has learned."""
         torch = get_torch()
         with torch.no_grad():
-            out = self.W(torch.as_tensor(X, dtype=torch.float32, device=self.device) / D ** 0.5).cpu().numpy()
+            out = self.W(torch.as_tensor(X, dtype=torch.float32, device=self.device) / D**0.5).cpu().numpy()
         return mask_unseen(out, self.seen)
 
     def parts(self):

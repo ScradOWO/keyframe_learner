@@ -48,7 +48,7 @@ Use a clean `results/explorer` for each series. Replay reads the completed refer
 
 ## Other baselines and ablations
 
-These commands exercise the current code at the same fixed ranking setting as the comparison. The earlier Explorer sweeps also measured other α values. [Run settings](results/settings.json) record those arguments. Historical runs marked `no-git` lack an exact source revision, so reproducing them byte for byte is not guaranteed.
+These commands exercise the current code at the same fixed ranking setting as the comparison. The earlier Explorer sweeps also measured other α values. [Run settings](results/settings.json) record those arguments. For runs marked `no-git`, we could not verify the exact code version used. Results may differ when you repeat those runs.
 
 ```bash
 common=(--tasks 4 --seed 0 --objectness geom+feat --obj-train-shards 60

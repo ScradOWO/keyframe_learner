@@ -4,7 +4,7 @@ Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · De
 
 ## Splits and labels
 
-The [ORE lists](../eval/splits/ore_m_owodb/) and [upstream evaluator](../eval/ore_ref/) retain their original formats at revision `23890f188cd1a6801c6ac0e3dacd78b8572b8c29`. The project wrapper in [owod_eval.py](../eval/owod_eval.py) supplies file access and single-process equivalents of the Detectron2 interfaces and calls ORE's evaluation functions. The reference sources and published files remain unchanged.
+We use the original [ORE image lists](../eval/splits/ore_m_owodb/) and [evaluator](../eval/ore_ref/) unchanged. Our [Python wrapper](../eval/owod_eval.py) handles file access and lets us run the evaluator in a single process without installing Detectron2.
 
 Each task introduces 20 classes. Training uses only nondifficult boxes of that task's new classes in its training list. Images assigned to test or calibration are excluded from training, even when the published lists overlap. The 3,978 unique calibration images supply thresholds and model selection. The other classes remain unknown during evaluation until their task arrives.
 

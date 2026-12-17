@@ -1,5 +1,7 @@
 # Published M-OWODB numbers
 
+Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · December 16, 2026
+
 `m_owodb_published.csv` holds numbers copied by hand from the tables of the papers below, one row per method, task and
 metric. The `source` column names the table. Where two papers print the same row (ORE, OW-DETR in the PROB and CAT tables),
 the values were checked to agree. The files were read from the arXiv PDFs on 2026-11-24.

@@ -96,7 +96,7 @@ perclass, 2 per keyframe plus 2 for gate, and the "any object" memory's keyframe
 
 ## Outputs
 
-`results/<run_id>/` holds `config.json` (arguments, seed, commit), `metrics.csv` (one row per method and task),
+`results/<run_id>/` holds `config.json` (arguments, seed and run metadata), `metrics.csv` (one row per method and task),
 `per_class.csv`, `eval_images.txt`, `run.log` and the evaluator's own log in `eval.log`. Columns in `metrics.csv` include
 `known_map50`, `prev_map50`, `curr_map50`, `u_recall`, `a_ose`, `wi`, `bytes`, `learn_sec`, `tau`,
 `cal_gt_acc_seen` (closed-set accuracy on calibration ground-truth boxes of the seen classes), `gt_acc_seen` (the same on

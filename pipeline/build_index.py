@@ -17,6 +17,7 @@ Writes under $KF_ROOT/data/index/:
 Boxes in images.jsonl are x1 y1 x2 y2 in 0-based continuous pixels (VOC 1-based inclusive boxes are converted).
 GT of every class is stored; which classes a task may learn from is decided when the memory reads the cache.
 """
+
 import json
 import math
 import os
@@ -30,9 +31,15 @@ import common as C
 
 # Role name -> split file (unchanged ORE files). Order is the processing priority: test, then calibration, then train.
 ROLE_FILES = {
-    "test": "all_task_test", "val": "all_task_val",
-    "t1_train": "t1_train", "t2_train": "t2_train", "t3_train": "t3_train", "t4_train": "t4_train",
-    "t2_ft": "t2_ft", "t3_ft": "t3_ft", "t4_ft": "t4_ft",
+    "test": "all_task_test",
+    "val": "all_task_val",
+    "t1_train": "t1_train",
+    "t2_train": "t2_train",
+    "t3_train": "t3_train",
+    "t4_train": "t4_train",
+    "t2_ft": "t2_ft",
+    "t3_ft": "t3_ft",
+    "t4_ft": "t4_ft",
 }
 
 
@@ -54,8 +61,13 @@ def voc_record(image_id):
         name = obj.find("name").text.strip()
         b = obj.find("bndbox")
         x1, y1, x2, y2 = (float(b.find(k).text) for k in ("xmin", "ymin", "xmax", "ymax"))
-        gt.append({"box": [x1 - 1.0, y1 - 1.0, x2, y2], "cls": C.CLASS_INDEX[name],
-                   "difficult": int(obj.find("difficult").text) if obj.find("difficult") is not None else 0})
+        gt.append(
+            {
+                "box": [x1 - 1.0, y1 - 1.0, x2, y2],
+                "cls": C.CLASS_INDEX[name],
+                "difficult": int(obj.find("difficult").text) if obj.find("difficult") is not None else 0,
+            }
+        )
     return os.path.join("VOCdevkit", year, "JPEGImages", image_id + ".jpg"), w, h, gt, xml_path
 
 
@@ -74,21 +86,30 @@ def load_coco(needed, splits=("train2017", "val2017")):
             if iid in needed:
                 x, y, w, h = a["bbox"]
                 name = C.COCO_TO_ORE.get(names[a["category_id"]], names[a["category_id"]])
-                anns.setdefault(iid, []).append({"box": [x, y, x + w, y + h], "cls": C.CLASS_INDEX[name],
-                                                 "difficult": int(a.get("iscrowd", 0))})
+                anns.setdefault(iid, []).append(
+                    {
+                        "box": [x, y, x + w, y + h],
+                        "cls": C.CLASS_INDEX[name],
+                        "difficult": int(a.get("iscrowd", 0)),
+                    }
+                )
         del js
     return info, anns
 
 
 def write_coco_xml(path, image_id, w, h, gt):
     """VOC-style XML for a COCO image. Class names are COCO spellings (the ORE evaluator maps them back); crowd = difficult."""
-    rows = [f"<annotation><filename>{image_id}.jpg</filename><size><width>{w}</width><height>{h}</height><depth>3</depth></size>"]
+    rows = [
+        f"<annotation><filename>{image_id}.jpg</filename><size><width>{w}</width><height>{h}</height><depth>3</depth></size>"
+    ]
     for g in gt:
         name = C.ORE_TO_COCO.get(C.CLASSES[g["cls"]], C.CLASSES[g["cls"]])
         x1, y1, x2, y2 = g["box"]
-        rows.append(f"<object><name>{name}</name><difficult>{g['difficult']}</difficult><bndbox>"
-                    f"<xmin>{int(math.floor(x1)) + 1}</xmin><ymin>{int(math.floor(y1)) + 1}</ymin>"
-                    f"<xmax>{int(math.ceil(x2))}</xmax><ymax>{int(math.ceil(y2))}</ymax></bndbox></object>")
+        rows.append(
+            f"<object><name>{name}</name><difficult>{g['difficult']}</difficult><bndbox>"
+            f"<xmin>{int(math.floor(x1)) + 1}</xmin><ymin>{int(math.floor(y1)) + 1}</ymin>"
+            f"<xmax>{int(math.ceil(x2))}</xmax><ymax>{int(math.ceil(y2))}</ymax></bndbox></object>"
+        )
     rows.append("</annotation>")
     open(path, "w").write("".join(rows))
 
@@ -145,7 +166,9 @@ def main():
             else:
                 write_coco_xml(dst, i, w, h, gt)
     if missing:
-        problems.append(f"{len(missing)} ids in the split files have no image or annotation (first: {missing[:5]})")
+        problems.append(
+            f"{len(missing)} ids in the split files have no image or annotation (first: {missing[:5]})"
+        )
 
     with open(os.path.join(C.INDEX, "images.jsonl"), "w") as f:
         for r in records:
@@ -167,9 +190,11 @@ def main():
         open(os.path.join(C.INDEX, "queues", name + ".txt"), "w").write("\n".join(sorted(ids)) + "\n")
 
     summary = {
-        "images": len(records), "queues": {k: len(v) for k, v in sorted(qs.items())},
+        "images": len(records),
+        "queues": {k: len(v) for k, v in sorted(qs.items())},
         "roles": dict(Counter(r for rec in records for r in rec["roles"])),
-        "gt_boxes": sum(len(r["gt"]) for r in records), "problems": problems,
+        "gt_boxes": sum(len(r["gt"]) for r in records),
+        "problems": problems,
         "ore_commit": open(os.path.join(C.SPLITS, "SOURCE_COMMIT.txt")).read().strip(),
     }
     json.dump(summary, open(os.path.join(C.INDEX, "index_summary.json"), "w"), indent=1)

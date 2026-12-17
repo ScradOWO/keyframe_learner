@@ -2,21 +2,19 @@
 //!
 //! Authors: Atharva Keskar, Romit Basak, Darshan Kedari. Date: 2026-11-29. CS 7170 Advanced Perception.
 //!
-//! Adapted from Atharva's earlier Keyframe Learner (`src/manifold.rs` on the memory-study branch). The pieces kept from
-//! it are the keyframe (`Kf`: anchor plus up to r principal directions, scored by its probabilistic-PCA code length), the
-//! fit with Ledoit-Wolf-style shrinkage, and sleep (fold small keyframes, split and merge while total bits drop, compress
-//! members to r coefficients, freeze). What changed for this project (see docs/memory.md):
+//! We adapted Atharva Keskar's Keyframe Learner for open-world detection. Each keyframe
+//! models a group of crops from one class using a center, principal directions and variances.
+//! The Python adapter in baselines/keyframe.py projects each crop into a shared PCA space.
+//! The projection error adds the same cost to every class, so it can affect rejection
+//! without changing which class wins.
 //!
-//! - Rows are K numbers in a shared PCA object space fitted once in Python, plus the squared distance the projection lost.
-//!   That distance is charged by one isotropic term shared by every keyframe, so it never changes a label but makes
-//!   off-space regions cost more bits (useful for unknowns).
-//! - A keyframe is created only when a description-length test says total bits drop (`Growth::Dl`). Examples the routing
-//!   gate does not accept wait in a per-class pool; a candidate keyframe fitted to the pool is kept only if
-//!   dL = model bits + sum over the pool of (bits under the candidate - bits under the best open keyframe) < 0. The one
-//!   exception is the first keyframe a class gets in a task, which it needs to hold that task's examples at all.
-//! - No background class: only ground-truth boxes of the current task's classes are learned.
-//! - The whole state can be saved and loaded (`KFM2`), with P-frame coefficients (deltas) in a separate file (`KFD1`),
-//!   so Python can drive the memory one task at a time and inference can run without the deltas.
+//! A task supplies labeled boxes for its new classes. With Growth::Dl, each class starts
+//! with one keyframe. Examples that fail the routing gate wait in a pool. We add a keyframe
+//! only when the bits saved on those examples exceed the cost of storing the new model.
+//!
+//! At the end of a task, sleep consolidates and freezes the new keyframes. Inference reads
+//! the KFM2 state alone. The optional KFD1 file holds per-example coefficients for reconstruction.
+//! See docs/memory.md for the scoring formula and examples of how to run the learner.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -27,7 +25,7 @@ pub const YOUNG: usize = 20;
 pub const N_CLASSES: usize = 80;
 const LN2: f32 = std::f32::consts::LN_2;
 
-/// SplitMix64, the same generator as `src/model.rs` at the repository root.
+/// Seeded SplitMix64 generator for repeatable sampling and fitting.
 #[derive(Clone, Debug)]
 pub struct Rng(pub u64);
 
@@ -59,11 +57,11 @@ impl Rng {
 /// How keyframes are created during learning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Growth {
-    /// Pending pool plus the description-length test (the project's design).
+    /// Pool rejected examples and test whether a new keyframe reduces total description length.
     Dl = 0,
     /// One keyframe per class: everything joins the class's first keyframe, and sleep keeps one patch per class.
     One = 1,
-    /// The old behaviour: an example the routing gate rejects becomes a new keyframe at once (kept for a later comparison).
+    /// Start a new keyframe immediately when the routing gate rejects an example.
     Gate = 2,
 }
 
@@ -111,7 +109,15 @@ pub struct Cfg {
 impl Default for Cfg {
     /// Supply the library defaults before experiment overrides.
     fn default() -> Self {
-        Cfg { k: 64, r: 16, z: 3.0, q: 16.0, shrink: 300.0, growth: Growth::Dl, pool: 40 }
+        Cfg {
+            k: 64,
+            r: 16,
+            z: 3.0,
+            q: 16.0,
+            shrink: 300.0,
+            growth: Growth::Dl,
+            pool: 40,
+        }
     }
 }
 
@@ -120,10 +126,10 @@ impl Default for Cfg {
 pub struct Kf {
     pub label: usize,
     pub mu: Vec<f32>,
-    pub u: Vec<Vec<f32>>, // unit, orthogonal directions
-    pub lam: Vec<f32>,    // variance along each direction
-    pub s2: f32,          // per-dimension variance off the patch
-    pub logdet: f32,      // sum ln lam + (d - r) ln s2, cached
+    pub u: Vec<Vec<f32>>,    // unit, orthogonal directions
+    pub lam: Vec<f32>,       // variance along each direction
+    pub s2: f32,             // per-dimension variance off the patch
+    pub logdet: f32,         // sum ln lam + (d - r) ln s2, cached
     pub raw: Vec<Vec<f32>>,  // members of an open keyframe, not yet compressed
     pub coef: Vec<Vec<f32>>, // compressed members (r numbers each); empty when the deltas were dropped
     pub ncoef: usize,        // number of compressed members, kept even when `coef` is dropped
@@ -145,7 +151,24 @@ impl Kf {
     }
     /// Isotropic keyframe anchored at one example (used only by `Growth::Gate`).
     fn new(x: &[f32], label: usize, s2: f32) -> Self {
-        let mut k = Kf { label, mu: x.to_vec(), u: vec![], lam: vec![], s2, logdet: 0.0, raw: vec![x.to_vec()], coef: vec![], ncoef: 0, frozen: false, cmean: f32::NAN, csd: f32::NAN, gate: f32::INFINITY, next_fit: YOUNG, mu_sq: 0.0, umu: vec![] };
+        let mut k = Kf {
+            label,
+            mu: x.to_vec(),
+            u: vec![],
+            lam: vec![],
+            s2,
+            logdet: 0.0,
+            raw: vec![x.to_vec()],
+            coef: vec![],
+            ncoef: 0,
+            frozen: false,
+            cmean: f32::NAN,
+            csd: f32::NAN,
+            gate: f32::INFINITY,
+            next_fit: YOUNG,
+            mu_sq: 0.0,
+            umu: vec![],
+        };
         k.logdet = x.len() as f32 * s2.ln();
         k.cache();
         k
@@ -174,7 +197,11 @@ impl Kf {
         }
         let mut quad = 0.0;
         for (u, l) in self.u.iter().zip(&self.lam) {
-            let c: f32 = u.iter().zip(x.iter().zip(&self.mu)).map(|(u, (a, b))| u * (a - b)).sum();
+            let c: f32 = u
+                .iter()
+                .zip(x.iter().zip(&self.mu))
+                .map(|(u, (a, b))| u * (a - b))
+                .sum();
             res -= c * c;
             quad += c * c / l;
         }
@@ -182,7 +209,11 @@ impl Kf {
     }
     /// Member points: compressed members rebuilt from their coefficients, then raw members.
     fn points(&self) -> Vec<Vec<f32>> {
-        let mut p: Vec<Vec<f32>> = self.coef.iter().map(|c| rebuild(&self.mu, &self.u, c)).collect();
+        let mut p: Vec<Vec<f32>> = self
+            .coef
+            .iter()
+            .map(|c| rebuild(&self.mu, &self.u, c))
+            .collect();
         p.extend(self.raw.iter().cloned());
         p
     }
@@ -203,7 +234,12 @@ fn rebuild(mu: &[f32], u: &[Vec<f32>], c: &[f32]) -> Vec<f32> {
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0f32; 8];
     let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
-    let tail: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    let tail: f32 = ca
+        .remainder()
+        .iter()
+        .zip(cb.remainder())
+        .map(|(x, y)| x * y)
+        .sum();
     for (x, y) in ca.zip(cb) {
         for i in 0..8 {
             acc[i] += x[i] * y[i];
@@ -224,11 +260,20 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
     for p in &pts {
         mu.iter_mut().zip(p).for_each(|(m, v)| *m += v / n as f32);
     }
-    let del: Vec<Vec<f32>> = pts.iter().map(|p| p.iter().zip(&mu).map(|(a, b)| a - b).collect()).collect();
+    let del: Vec<Vec<f32>> = pts
+        .iter()
+        .map(|p| p.iter().zip(&mu).map(|(a, b)| a - b).collect())
+        .collect();
     let tot: f32 = del.iter().map(|v| dot(v, v)).sum::<f32>() / n as f32;
     // about 10 members per direction, or the patch overfits and its gate rejects everything new
     let r = r.min(n / 10).min(d.saturating_sub(1));
-    let mut q: Vec<Vec<f32>> = (0..r).map(|_| (0..d).map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5).collect()).collect();
+    let mut q: Vec<Vec<f32>> = (0..r)
+        .map(|_| {
+            (0..d)
+                .map(|_| (rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5)
+                .collect()
+        })
+        .collect();
     for _ in 0..12 {
         let mut y = vec![vec![0f32; d]; r];
         for v in &del {
@@ -248,15 +293,36 @@ fn fit(label: usize, pts: Vec<Vec<f32>>, r: usize, z: f32, shrink: f32, rng: &mu
         }
         q = y;
     }
-    let mut lam: Vec<f32> = q.iter().map(|u| del.iter().map(|v| dot(v, u).powi(2)).sum::<f32>() / n as f32).collect();
+    let mut lam: Vec<f32> = q
+        .iter()
+        .map(|u| del.iter().map(|v| dot(v, u).powi(2)).sum::<f32>() / n as f32)
+        .collect();
     let s2 = ((tot - lam.iter().sum::<f32>()) / (d - r) as f32).max(1e-4);
     // shrinkage toward isotropic with `shrink` pseudo-points: in-sample PPCA overstates the variance along fitted
     // directions and understates it off them, so held-out points would look far costlier than members
     let (b, v) = (shrink / (n as f32 + shrink), tot / d as f32);
     let s2 = ((1.0 - b) * s2 + b * v).max(1e-4);
-    lam.iter_mut().for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
+    lam.iter_mut()
+        .for_each(|l| *l = ((1.0 - b) * *l + b * v).max(s2 * 1.0001));
     let logdet = lam.iter().map(|l| l.ln()).sum::<f32>() + (d - r) as f32 * s2.ln();
-    let mut k = Kf { label, mu, u: q, lam, s2, logdet, raw: pts, coef: vec![], ncoef: 0, frozen: false, cmean: f32::NAN, csd: f32::NAN, gate: f32::INFINITY, next_fit: (2 * n).max(YOUNG), mu_sq: 0.0, umu: vec![] };
+    let mut k = Kf {
+        label,
+        mu,
+        u: q,
+        lam,
+        s2,
+        logdet,
+        raw: pts,
+        coef: vec![],
+        ncoef: 0,
+        frozen: false,
+        cmean: f32::NAN,
+        csd: f32::NAN,
+        gate: f32::INFINITY,
+        next_fit: (2 * n).max(YOUNG),
+        mu_sq: 0.0,
+        umu: vec![],
+    };
     k.cache();
     if n >= YOUNG {
         let c: Vec<f32> = k.raw.iter().map(|p| k.bits(p)).collect();
@@ -282,7 +348,11 @@ fn member_bits(k: &Kf, x: &[f32], n_k: usize, n_label: usize, q: f32) -> f64 {
 /// Total description length of a keyframe and its members: model bits plus every member's bits.
 fn total_bits(k: &Kf, q: f32, n_label: usize) -> f64 {
     let n = k.n();
-    k.points().iter().map(|p| member_bits(k, p, n, n_label, q)).sum::<f64>() + model_bits(k, q)
+    k.points()
+        .iter()
+        .map(|p| member_bits(k, p, n, n_label, q))
+        .sum::<f64>()
+        + model_bits(k, q)
 }
 
 /// How a keyframe came to exist, and the change in total bits that justified it (NaN when no test applies).
@@ -314,14 +384,25 @@ fn split_patch(k: &Kf, cfg: Cfg, n_label: usize, rng: &mut Rng) -> Option<(Kf, K
     }
     // init: a random point and the point farthest from it
     let a0 = rng.below(pts.len());
-    let b0 = (0..pts.len()).max_by(|&i, &j| d2(&pts[i], &pts[a0]).total_cmp(&d2(&pts[j], &pts[a0]))).unwrap();
+    let b0 = (0..pts.len())
+        .max_by(|&i, &j| d2(&pts[i], &pts[a0]).total_cmp(&d2(&pts[j], &pts[a0])))
+        .unwrap();
     let (mut ca, mut cb) = (pts[a0].clone(), pts[b0].clone());
     let mut side = vec![false; pts.len()];
     for _ in 0..10 {
         side = pts.iter().map(|p| d2(p, &cb) < d2(p, &ca)).collect();
         let mean = |want: bool| -> Option<Vec<f32>> {
-            let m: Vec<&Vec<f32>> = pts.iter().zip(&side).filter(|(_, s)| **s == want).map(|(p, _)| p).collect();
-            (!m.is_empty()).then(|| (0..m[0].len()).map(|d| m.iter().map(|p| p[d]).sum::<f32>() / m.len() as f32).collect())
+            let m: Vec<&Vec<f32>> = pts
+                .iter()
+                .zip(&side)
+                .filter(|(_, s)| **s == want)
+                .map(|(p, _)| p)
+                .collect();
+            (!m.is_empty()).then(|| {
+                (0..m[0].len())
+                    .map(|d| m.iter().map(|p| p[d]).sum::<f32>() / m.len() as f32)
+                    .collect()
+            })
         };
         match (mean(false), mean(true)) {
             (Some(x), Some(y)) => (ca, cb) = (x, y),
@@ -332,33 +413,71 @@ fn split_patch(k: &Kf, cfg: Cfg, n_label: usize, rng: &mut Rng) -> Option<(Kf, K
     if pa.len() < YOUNG || pb.len() < YOUNG {
         return None;
     }
-    let x = fit(k.label, pa.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, cfg.shrink, rng);
-    let y = fit(k.label, pb.into_iter().map(|p| p.0).collect(), cfg.r, cfg.z, cfg.shrink, rng);
-    let delta = total_bits(&x, cfg.q, n_label) + total_bits(&y, cfg.q, n_label) - total_bits(k, cfg.q, n_label);
+    let x = fit(
+        k.label,
+        pa.into_iter().map(|p| p.0).collect(),
+        cfg.r,
+        cfg.z,
+        cfg.shrink,
+        rng,
+    );
+    let y = fit(
+        k.label,
+        pb.into_iter().map(|p| p.0).collect(),
+        cfg.r,
+        cfg.z,
+        cfg.shrink,
+        rng,
+    );
+    let delta = total_bits(&x, cfg.q, n_label) + total_bits(&y, cfg.q, n_label)
+        - total_bits(k, cfg.q, n_label);
     (delta < 0.0).then_some((x, y, delta))
 }
 
 /// One class's sleep over its open keyframes: fold small ones into big ones, split and merge while total bits drop,
 /// then compress members to coefficients and freeze. Returns the keyframes, merges done and split events.
-fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, n_label: usize, seed: u64) -> (Vec<Kf>, usize, Vec<Creation>) {
+fn sleep_label(
+    kfs: Vec<Kf>,
+    cfg: Cfg,
+    n_label: usize,
+    seed: u64,
+) -> (Vec<Kf>, usize, Vec<Creation>) {
     let mut rng = Rng::new(seed);
     let label = kfs[0].label;
     let mut made = vec![];
     let one = cfg.growth == Growth::One;
     let mut kfs: Vec<Kf> = if one {
-        vec![fit(label, kfs.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, cfg.shrink, &mut rng)]
+        vec![fit(
+            label,
+            kfs.iter().flat_map(|k| k.points()).collect(),
+            cfg.r,
+            cfg.z,
+            cfg.shrink,
+            &mut rng,
+        )]
     } else {
         // keyframes too small to hold a patch are folded into their nearest big one before splitting and merging
         let (big, small): (Vec<Kf>, Vec<Kf>) = kfs.into_iter().partition(|k| k.n() >= YOUNG);
         if big.is_empty() {
-            vec![fit(label, small.iter().flat_map(|k| k.points()).collect(), cfg.r, cfg.z, cfg.shrink, &mut rng)]
+            vec![fit(
+                label,
+                small.iter().flat_map(|k| k.points()).collect(),
+                cfg.r,
+                cfg.z,
+                cfg.shrink,
+                &mut rng,
+            )]
         } else {
             let mut pts: Vec<Vec<Vec<f32>>> = big.iter().map(|k| k.points()).collect();
             for k in &small {
-                let j = (0..big.len()).min_by(|&a, &b| d2(&big[a].mu, &k.mu).total_cmp(&d2(&big[b].mu, &k.mu))).unwrap();
+                let j = (0..big.len())
+                    .min_by(|&a, &b| d2(&big[a].mu, &k.mu).total_cmp(&d2(&big[b].mu, &k.mu)))
+                    .unwrap();
                 pts[j].extend(k.points());
             }
-            pts.into_iter().map(|p| fit(label, p, cfg.r, cfg.z, cfg.shrink, &mut rng)).collect()
+            pts.into_iter()
+                .map(|p| fit(label, p, cfg.r, cfg.z, cfg.shrink, &mut rng))
+                .collect()
         }
     };
     let mut merged = 0;
@@ -369,7 +488,11 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, n_label: usize, seed: u64) -> (Vec<Kf>, u
         while let Some(k) = todo.pop() {
             match split_patch(&k, cfg, n_label, &mut rng) {
                 Some((x, y, delta)) => {
-                    made.push(Creation { label, made: Made::Split, delta_bits: delta });
+                    made.push(Creation {
+                        label,
+                        made: Made::Split,
+                        delta_bits: delta,
+                    });
                     todo.push(x);
                     todo.push(y);
                 }
@@ -379,7 +502,12 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, n_label: usize, seed: u64) -> (Vec<Kf>, u
         loop {
             // merge each keyframe with its nearest anchor when total bits drop
             let mut pairs: Vec<(f32, usize, usize)> = (0..kfs.len())
-                .filter_map(|a| (0..kfs.len()).filter(|&b| b != a).map(|b| (d2(&kfs[a].mu, &kfs[b].mu), a.min(b), a.max(b))).min_by(|x, y| x.0.total_cmp(&y.0)))
+                .filter_map(|a| {
+                    (0..kfs.len())
+                        .filter(|&b| b != a)
+                        .map(|b| (d2(&kfs[a].mu, &kfs[b].mu), a.min(b), a.max(b)))
+                        .min_by(|x, y| x.0.total_cmp(&y.0))
+                })
                 .collect();
             pairs.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
             pairs.dedup_by(|x, y| x.1 == y.1 && x.2 == y.2);
@@ -393,7 +521,9 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, n_label: usize, seed: u64) -> (Vec<Kf>, u
                 let mut pts = kfs[a].points();
                 pts.extend(kfs[b].points());
                 let m = fit(label, pts, cfg.r, cfg.z, cfg.shrink, &mut rng);
-                if total_bits(&m, cfg.q, n_label) < total_bits(&kfs[a], cfg.q, n_label) + total_bits(&kfs[b], cfg.q, n_label) {
+                if total_bits(&m, cfg.q, n_label)
+                    < total_bits(&kfs[a], cfg.q, n_label) + total_bits(&kfs[b], cfg.q, n_label)
+                {
                     done[a] = true;
                     done[b] = true;
                     out.push(m);
@@ -417,10 +547,21 @@ fn sleep_label(kfs: Vec<Kf>, cfg: Cfg, n_label: usize, seed: u64) -> (Vec<Kf>, u
         let c: Vec<f32> = k.points().iter().map(|p| k.bits(p)).collect();
         let m = c.iter().sum::<f32>() / c.len().max(1) as f32;
         k.cmean = m;
-        k.csd = (c.iter().map(|v| (v - m).powi(2)).sum::<f32>() / c.len().max(1) as f32).sqrt().max(1e-3);
+        k.csd = (c.iter().map(|v| (v - m).powi(2)).sum::<f32>() / c.len().max(1) as f32)
+            .sqrt()
+            .max(1e-3);
         let raw = std::mem::take(&mut k.raw);
         let (mu, u) = (&k.mu, &k.u);
-        k.coef.extend(raw.iter().map(|p| u.iter().map(|u| u.iter().zip(p.iter().zip(mu)).map(|(u, (a, b))| u * (a - b)).sum()).collect::<Vec<f32>>()));
+        k.coef.extend(raw.iter().map(|p| {
+            u.iter()
+                .map(|u| {
+                    u.iter()
+                        .zip(p.iter().zip(mu))
+                        .map(|(u, (a, b))| u * (a - b))
+                        .sum()
+                })
+                .collect::<Vec<f32>>()
+        }));
         k.ncoef += raw.len();
         k.frozen = true;
     }
@@ -463,7 +604,18 @@ pub struct Mem {
 impl Mem {
     /// Empty memory.
     pub fn new(cfg: Cfg, s2_off: f32, d_off: usize, seed: u64) -> Self {
-        Mem { cfg, kfs: vec![], per_label: vec![0; N_CLASSES], s2_off, d_off, s2_young: (0.05, 1), pool: BTreeMap::new(), rng: Rng::new(seed ^ 0x3A_F01D), log: vec![], stats: Stats::default() }
+        Mem {
+            cfg,
+            kfs: vec![],
+            per_label: vec![0; N_CLASSES],
+            s2_off,
+            d_off,
+            s2_young: (0.05, 1),
+            pool: BTreeMap::new(),
+            rng: Rng::new(seed ^ 0x3A_F01D),
+            log: vec![],
+            stats: Stats::default(),
+        }
     }
 
     /// Code length of x under keyframe j plus -log2 of its share of its class (how scoring and routing rank keyframes).
@@ -474,13 +626,19 @@ impl Mem {
 
     /// Open (unfrozen) keyframes of a class.
     fn open(&self, label: usize) -> Vec<usize> {
-        (0..self.kfs.len()).filter(|&j| self.kfs[j].label == label && !self.kfs[j].frozen).collect()
+        (0..self.kfs.len())
+            .filter(|&j| self.kfs[j].label == label && !self.kfs[j].frozen)
+            .collect()
     }
 
     /// The cheapest open keyframe of a class for x.
     fn best_open(&self, label: usize, x: &[f32]) -> Option<usize> {
         let xx = dot(x, x);
-        self.open(label).into_iter().map(|j| (j, self.cost_h(j, x, xx))).min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|p| p.0)
+        self.open(label)
+            .into_iter()
+            .map(|j| (j, self.cost_h(j, x, xx)))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            .map(|p| p.0)
     }
 
     /// Add x as a raw member of open keyframe j, refitting when its member count doubles.
@@ -496,7 +654,14 @@ impl Mem {
         self.stats.pframes += 1;
         if self.kfs[j].n() >= self.kfs[j].next_fit {
             let k = self.kfs.swap_remove(j);
-            let f = fit(k.label, k.points(), self.cfg.r, self.cfg.z, self.cfg.shrink, &mut self.rng);
+            let f = fit(
+                k.label,
+                k.points(),
+                self.cfg.r,
+                self.cfg.z,
+                self.cfg.shrink,
+                &mut self.rng,
+            );
             self.kfs.push(f);
         }
     }
@@ -504,7 +669,13 @@ impl Mem {
     /// Learn one labelled row.
     pub fn learn(&mut self, x: &[f32], label: usize) {
         assert!(label < N_CLASSES, "label {label} out of range");
-        assert_eq!(x.len(), self.cfg.k, "row has {} numbers, memory expects K = {}", x.len(), self.cfg.k);
+        assert_eq!(
+            x.len(),
+            self.cfg.k,
+            "row has {} numbers, memory expects K = {}",
+            x.len(),
+            self.cfg.k
+        );
         self.per_label[label] += 1;
         let best = self.best_open(label, x);
         let within = |m: &Mem, j: usize| m.kfs[j].bits(x) <= m.kfs[j].gate;
@@ -512,7 +683,11 @@ impl Mem {
             (Growth::Gate, Some(j)) if within(self, j) => self.join(j, x.to_vec()),
             (Growth::Gate, _) => {
                 self.kfs.push(Kf::new(x, label, self.s2_young.0.max(1e-3)));
-                self.log.push(Creation { label, made: Made::Gate, delta_bits: f64::NAN });
+                self.log.push(Creation {
+                    label,
+                    made: Made::Gate,
+                    delta_bits: f64::NAN,
+                });
                 self.stats.gate_made += 1;
             }
             (Growth::One, Some(j)) => self.join(j, x.to_vec()),
@@ -537,7 +712,10 @@ impl Mem {
         let mut delta = model_bits(cand, q);
         for x in pts {
             let with = member_bits(cand, x, pts.len(), n_label, q);
-            let without = open.iter().map(|&j| member_bits(&self.kfs[j], x, self.kfs[j].n(), n_label, q)).fold(f64::INFINITY, f64::min);
+            let without = open
+                .iter()
+                .map(|&j| member_bits(&self.kfs[j], x, self.kfs[j].n(), n_label, q))
+                .fold(f64::INFINITY, f64::min);
             delta += with - without;
         }
         delta
@@ -552,25 +730,49 @@ impl Mem {
         };
         let open = self.open(label);
         if open.is_empty() {
-            let k = fit(label, pts, self.cfg.r, self.cfg.z, self.cfg.shrink, &mut self.rng);
+            let k = fit(
+                label,
+                pts,
+                self.cfg.r,
+                self.cfg.z,
+                self.cfg.shrink,
+                &mut self.rng,
+            );
             self.kfs.push(k);
-            self.log.push(Creation { label, made: Made::First, delta_bits: f64::NAN });
+            self.log.push(Creation {
+                label,
+                made: Made::First,
+                delta_bits: f64::NAN,
+            });
             self.stats.first += 1;
             return;
         }
         if self.cfg.growth == Growth::Dl {
-            let cand = fit(label, pts.clone(), self.cfg.r, self.cfg.z, self.cfg.shrink, &mut self.rng);
+            let cand = fit(
+                label,
+                pts.clone(),
+                self.cfg.r,
+                self.cfg.z,
+                self.cfg.shrink,
+                &mut self.rng,
+            );
             let delta = self.pool_delta(&cand, &pts, &open);
             self.stats.pool_tests += 1;
             if delta < 0.0 {
                 self.kfs.push(cand);
-                self.log.push(Creation { label, made: Made::Pool, delta_bits: delta });
+                self.log.push(Creation {
+                    label,
+                    made: Made::Pool,
+                    delta_bits: delta,
+                });
                 self.stats.pool_accepted += 1;
                 return;
             }
         }
         for x in pts {
-            let j = self.best_open(label, &x).expect("class has an open keyframe");
+            let j = self
+                .best_open(label, &x)
+                .expect("class has an open keyframe");
             self.join(j, x);
         }
     }
@@ -599,17 +801,25 @@ impl Mem {
     /// Sleep every class's open keyframes on its own thread; frozen keyframes are set aside first and never touched.
     pub fn sleep(&mut self) {
         let cfg = self.cfg;
-        let (frozen, open): (Vec<Kf>, Vec<Kf>) = std::mem::take(&mut self.kfs).into_iter().partition(|k| k.frozen);
+        let (frozen, open): (Vec<Kf>, Vec<Kf>) = std::mem::take(&mut self.kfs)
+            .into_iter()
+            .partition(|k| k.frozen);
         let mut groups: BTreeMap<usize, Vec<Kf>> = BTreeMap::new();
         for k in open {
             groups.entry(k.label).or_default().push(k);
         }
-        let jobs: Vec<(Vec<Kf>, usize, u64)> = groups.into_values().map(|g| {
-            let n_label = self.per_label[g[0].label];
-            (g, n_label, self.rng.next())
-        }).collect();
+        let jobs: Vec<(Vec<Kf>, usize, u64)> = groups
+            .into_values()
+            .map(|g| {
+                let n_label = self.per_label[g[0].label];
+                (g, n_label, self.rng.next())
+            })
+            .collect();
         let done: Vec<(Vec<Kf>, usize, Vec<Creation>)> = std::thread::scope(|sc| {
-            let hs: Vec<_> = jobs.into_iter().map(|(g, n_label, seed)| sc.spawn(move || sleep_label(g, cfg, n_label, seed))).collect();
+            let hs: Vec<_> = jobs
+                .into_iter()
+                .map(|(g, n_label, seed)| sc.spawn(move || sleep_label(g, cfg, n_label, seed)))
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         self.kfs = frozen;
@@ -642,15 +852,27 @@ impl Mem {
         let k1 = self.cfg.k + 1;
         assert_eq!(rows.len() % k1, 0, "query rows must have K + 1 numbers");
         let n = rows.len() / k1;
-        let prior: Vec<f32> = self.kfs.iter().map(|k| -(k.n() as f32 / self.per_label[k.label].max(1) as f32).log2()).collect();
+        let prior: Vec<f32> = self
+            .kfs
+            .iter()
+            .map(|k| -(k.n() as f32 / self.per_label[k.label].max(1) as f32).log2())
+            .collect();
         let mut out = vec![f32::NEG_INFINITY; n * N_CLASSES];
         let mut zout = vec![f32::NEG_INFINITY; n * N_CLASSES];
         let per = n.div_ceil(threads.max(1)).max(1);
         std::thread::scope(|sc| {
-            for (ci, (chunk, zchunk)) in out.chunks_mut(per * N_CLASSES).zip(zout.chunks_mut(per * N_CLASSES)).enumerate() {
+            for (ci, (chunk, zchunk)) in out
+                .chunks_mut(per * N_CLASSES)
+                .zip(zout.chunks_mut(per * N_CLASSES))
+                .enumerate()
+            {
                 let prior = &prior;
                 sc.spawn(move || {
-                    for (i, (o, zo)) in chunk.chunks_mut(N_CLASSES).zip(zchunk.chunks_mut(N_CLASSES)).enumerate() {
+                    for (i, (o, zo)) in chunk
+                        .chunks_mut(N_CLASSES)
+                        .zip(zchunk.chunks_mut(N_CLASSES))
+                        .enumerate()
+                    {
                         let row = &rows[(ci * per + i) * k1..(ci * per + i + 1) * k1];
                         let (x, e) = (&row[..k1 - 1], row[k1 - 1]);
                         let xx = dot(x, x);
@@ -670,7 +892,11 @@ impl Mem {
                         }
                         let off = self.off_bits(e);
                         for (o, b) in o.iter_mut().zip(best) {
-                            *o = if b.is_finite() { -(b + off) } else { f32::NEG_INFINITY };
+                            *o = if b.is_finite() {
+                                -(b + off)
+                            } else {
+                                f32::NEG_INFINITY
+                            };
                         }
                     }
                 });
@@ -693,10 +919,14 @@ impl Mem {
             let ks: Vec<&Kf> = self.kfs.iter().filter(|k| k.label == l).collect();
             let total: usize = ks.iter().map(|k| k.n().max(1)).sum();
             for k in ks {
-                let n = ((per_class * k.n().max(1)) as f64 / total as f64).round().max(1.0) as usize;
+                let n = ((per_class * k.n().max(1)) as f64 / total as f64)
+                    .round()
+                    .max(1.0) as usize;
                 for _ in 0..n {
                     // off-patch noise, with its part along the directions removed, then the directions' own draws
-                    let mut x: Vec<f32> = (0..k.mu.len()).map(|_| rng.normal() * k.s2.sqrt()).collect();
+                    let mut x: Vec<f32> = (0..k.mu.len())
+                        .map(|_| rng.normal() * k.s2.sqrt())
+                        .collect();
                     for u in &k.u {
                         let c = dot(u, &x);
                         x.iter_mut().zip(u).for_each(|(a, b)| *a -= c * b);
@@ -742,7 +972,9 @@ impl Mem {
     /// The whole memory as KFM2 bytes. Only a memory between tasks (all keyframes frozen, pools empty) can be saved.
     pub fn state_bytes(&self) -> io::Result<Vec<u8>> {
         if self.kfs.iter().any(|k| !k.frozen) || self.pool.values().any(|p| !p.is_empty()) {
-            return Err(bad("only a memory between tasks (after sleep) can be saved"));
+            return Err(bad(
+                "only a memory between tasks (after sleep) can be saved",
+            ));
         }
         let mut b = b"KFM2".to_vec();
         put_u32(&mut b, 2);
@@ -783,13 +1015,23 @@ impl Mem {
         let (z, q, shrink) = (r.f32()?, r.f32()?, r.f32()?);
         let growth = Growth::from_u32(r.u32()?)?;
         let pool = r.u32()? as usize;
-        let cfg = Cfg { k, r: rr, z, q, shrink, growth, pool };
+        let cfg = Cfg {
+            k,
+            r: rr,
+            z,
+            q,
+            shrink,
+            growth,
+            pool,
+        };
         let s2_off = r.f32()?;
         let d_off = r.u32()? as usize;
         let s2y = (r.f32()?, r.u64()?);
         let rng = Rng(r.u64()?);
         let nl = r.u32()? as usize;
-        let per_label = (0..nl).map(|_| r.u64().map(|v| v as usize)).collect::<io::Result<Vec<usize>>>()?;
+        let per_label = (0..nl)
+            .map(|_| r.u64().map(|v| v as usize))
+            .collect::<io::Result<Vec<usize>>>()?;
         let nk = r.u32()? as usize;
         let mut kfs = Vec::with_capacity(nk);
         for _ in 0..nk {
@@ -798,18 +1040,52 @@ impl Mem {
             let ncoef = r.u64()? as usize;
             let (s2, logdet) = (r.f32()?, r.f32()?);
             // version 1 has no code-length statistics
-            let (cmean, csd) = if version >= 2 { (r.f32()?, r.f32()?) } else { (f32::NAN, f32::NAN) };
+            let (cmean, csd) = if version >= 2 {
+                (r.f32()?, r.f32()?)
+            } else {
+                (f32::NAN, f32::NAN)
+            };
             let mu = r.f32s(k)?;
             let lam = r.f32s(nr)?;
-            let u = (0..nr).map(|_| r.f32s(k)).collect::<io::Result<Vec<Vec<f32>>>>()?;
-            let mut kf = Kf { label, mu, u, lam, s2, logdet, raw: vec![], coef: vec![], ncoef, frozen: true, cmean, csd, gate: f32::INFINITY, next_fit: usize::MAX, mu_sq: 0.0, umu: vec![] };
+            let u = (0..nr)
+                .map(|_| r.f32s(k))
+                .collect::<io::Result<Vec<Vec<f32>>>>()?;
+            let mut kf = Kf {
+                label,
+                mu,
+                u,
+                lam,
+                s2,
+                logdet,
+                raw: vec![],
+                coef: vec![],
+                ncoef,
+                frozen: true,
+                cmean,
+                csd,
+                gate: f32::INFINITY,
+                next_fit: usize::MAX,
+                mu_sq: 0.0,
+                umu: vec![],
+            };
             kf.cache();
             kfs.push(kf);
         }
         if r.pos != bytes.len() {
             return Err(bad("trailing bytes in KFM2 state file"));
         }
-        Ok(Mem { cfg, kfs, per_label, s2_off, d_off, s2_young: s2y, pool: BTreeMap::new(), rng, log: vec![], stats: Stats::default() })
+        Ok(Mem {
+            cfg,
+            kfs,
+            per_label,
+            s2_off,
+            d_off,
+            s2_young: s2y,
+            pool: BTreeMap::new(),
+            rng,
+            log: vec![],
+            stats: Stats::default(),
+        })
     }
 
     /// The deltas (compressed members' coefficients) as KFD1 bytes, in keyframe order.
@@ -838,7 +1114,9 @@ impl Mem {
             if nr != k.u.len() {
                 return Err(bad("deltas file does not match this memory"));
             }
-            k.coef = (0..n).map(|_| r.f32s(nr)).collect::<io::Result<Vec<Vec<f32>>>>()?;
+            k.coef = (0..n)
+                .map(|_| r.f32s(nr))
+                .collect::<io::Result<Vec<Vec<f32>>>>()?;
         }
         Ok(())
     }
@@ -860,7 +1138,9 @@ pub fn parse_task(bytes: &[u8]) -> io::Result<(usize, Task)> {
     let n = r.u64()? as usize;
     let k = r.u32()? as usize;
     let na = r.u32()? as usize;
-    let allowed = (0..na).map(|_| r.u32().map(|v| v as usize)).collect::<io::Result<Vec<usize>>>()?;
+    let allowed = (0..na)
+        .map(|_| r.u32().map(|v| v as usize))
+        .collect::<io::Result<Vec<usize>>>()?;
     let mut rows = Vec::with_capacity(n);
     for _ in 0..n {
         let l = r.u32()? as usize;
@@ -942,7 +1222,11 @@ impl Reader<'_> {
     }
     /// Read a vector with the specified number of parameters.
     fn f32s(&mut self, n: usize) -> io::Result<Vec<f32>> {
-        Ok(self.take(4 * n)?.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
+        Ok(self
+            .take(4 * n)?
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect())
     }
 }
 

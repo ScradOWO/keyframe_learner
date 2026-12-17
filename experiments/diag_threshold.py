@@ -15,6 +15,7 @@ rule (share 0.95 and the held-out share from that run's metrics.csv), it reports
 - proposals overlapping a seen-class box (IoU >= 0.5): the same three shares
 - proposals overlapping no box: share kept known (background that passes the threshold)
 """
+
 import argparse
 import csv
 import json
@@ -70,8 +71,14 @@ def shares(S, y, tau, n_groups):
             out.append(None)
             continue
         kept, ok = best[m] >= tau, pred[m] == y[m]
-        out.append({"n": int(m.sum()), "kept": round(float(kept.mean()), 4), "correct": round(float(ok.mean()), 4),
-                    "kept_and_correct": round(float((kept & ok).mean()), 4)})
+        out.append(
+            {
+                "n": int(m.sum()),
+                "kept": round(float(kept.mean()), 4),
+                "correct": round(float(ok.mean()), 4),
+                "kept_and_correct": round(float((kept & ok).mean()), 4),
+            }
+        )
     return out
 
 
@@ -97,7 +104,7 @@ def main():
     with open(os.path.join(a.kf_run, "train_shards.json")) as f:
         used = json.load(f)
     roles = data.load_roles()
-    queues = sorted(set(data.TASK_QUEUE[:max(tasks)]))
+    queues = sorted(set(data.TASK_QUEUE[: max(tasks)]))
     train_gt = {q: data.read_queue(q, "G", shards=used[q]) for q in queues}
     ncm = M.NCM()
 
@@ -126,10 +133,12 @@ def main():
             res = {}
             for rule, acc in (("share0.95", 0.95), ("heldout", accept_b[name][t])):
                 tau, _ = detect.choose_threshold(Sv.max(1), acc)
-                res[rule] = {"accept": round(acc, 4),
-                             "gt": shares(Sv, yv, tau, t),
-                             "proposals_on_object": shares(S_on, lab[on], tau, t),
-                             "background_kept": round(float((S_off.max(1) >= tau).mean()), 4)}
+                res[rule] = {
+                    "accept": round(acc, 4),
+                    "gt": shares(Sv, yv, tau, t),
+                    "proposals_on_object": shares(S_on, lab[on], tau, t),
+                    "background_kept": round(float((S_off.max(1) >= tau).mean()), 4),
+                }
             report[f"{name} task {t}"] = res
             print(name, "task", t, json.dumps(res), flush=True)
     with open(a.out, "w") as f:

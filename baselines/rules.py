@@ -28,6 +28,7 @@ Cuts:
 Only calibration boxes of classes seen so far are read; held-out cuts read the fold copies, which never saw the hidden
 classes. All per-class statistics are 2 numbers per seen class; the gate rule also uses 2 per keyframe.
 """
+
 import numpy as np
 
 import detect
@@ -35,10 +36,24 @@ import detect
 MEMORY_ONLY = ("gate", "null")
 NOVELTIES = ("raw", "norm", "perclass", "margin", "energy", "gate", "null")
 CUTS = ("s95", "hmean", "hmedian", "zero")
-ALL_RULES = ["raw:s95", "raw:hmean", "raw:hmedian", "norm:s95", "norm:hmean", "norm:hmedian", "perclass:zero",
-             "margin:s95", "margin:hmean", "energy:s95", "energy:hmean", "gate:s95", "gate:hmean", "null:s95",
-             "null:hmean"]
-MIN_BOXES = 10   # classes with fewer calibration boxes borrow the pooled statistics
+ALL_RULES = [
+    "raw:s95",
+    "raw:hmean",
+    "raw:hmedian",
+    "norm:s95",
+    "norm:hmean",
+    "norm:hmedian",
+    "perclass:zero",
+    "margin:s95",
+    "margin:hmean",
+    "energy:s95",
+    "energy:hmean",
+    "gate:s95",
+    "gate:hmean",
+    "null:s95",
+    "null:hmean",
+]
+MIN_BOXES = 10  # classes with fewer calibration boxes borrow the pooled statistics
 SHARE = 0.95
 
 
@@ -82,7 +97,9 @@ def fit(nov, ext, y, seen, mem=None):
         p.update(med=med, sd=sd, cut=cut)
     if nov == "gate":
         p["off_mean"], p["off_sd"] = mem.off_stats()
-        p["has_off"] = mem.space["d_off"] > 0  # with K = D nothing is dropped, and its z would be 0 for every row
+        p["has_off"] = (
+            mem.space["d_off"] > 0
+        )  # with K = D nothing is dropped, and its z would be 0 for every row
     return p
 
 
@@ -136,8 +153,13 @@ def choose(rule, main, yv, seen, folds, mem=None):
     for out, hid, fseen, fm in folds:
         if hid.all() or not hid.any():
             continue
-        fp = fit(nov, {k: (x[~hid] if x is not None else None) for k, x in out.items()}, yv[~hid], fseen,
-                 fm if mem is not None else None)
+        fp = fit(
+            nov,
+            {k: (x[~hid] if x is not None else None) for k, x in out.items()},
+            yv[~hid],
+            fseen,
+            fm if mem is not None else None,
+        )
         per_fold.append((novelty(nov, out, fp, fseen)[1], hid))
     if cut == "s95":
         share = SHARE
@@ -158,8 +180,17 @@ def choose(rule, main, yv, seen, folds, mem=None):
         flagged.append(float((fv[hid] < t).mean()))
     fk = float(np.mean(kept)) if kept else None
     ff = float(np.mean(flagged)) if flagged else None
-    return {"rule": rule, "nov": nov, "params": params, "tau": tau, "scale": float(np.std(v)) or 1.0, "share": share,
-            "fold_kept": fk, "fold_flagged": ff, "fold_ba": None if fk is None else 0.5 * (fk + ff)}
+    return {
+        "rule": rule,
+        "nov": nov,
+        "params": params,
+        "tau": tau,
+        "scale": float(np.std(v)) or 1.0,
+        "share": share,
+        "fold_kept": fk,
+        "fold_flagged": ff,
+        "fold_ba": None if fk is None else 0.5 * (fk + ff),
+    }
 
 
 def apply(fitted, ext, seen):

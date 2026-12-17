@@ -1,5 +1,6 @@
 """Tests for the label-noise injector and the sweep summary.
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception."""
+
 import os
 import sys
 import tempfile
@@ -160,8 +161,18 @@ def metric_row(method, task, cal, known, **kw):
     Returns:
         dict of metrics columns.
     """
-    return {"method": method, "task": task, "cal_known_map50": cal, "known_map50": known, "prev_map50": known - 1,
-            "u_recall": 10.0, "gt_acc_seen": 70.0, "bytes": 30800, "n_keyframes": 5, **kw}
+    return {
+        "method": method,
+        "task": task,
+        "cal_known_map50": cal,
+        "known_map50": known,
+        "prev_map50": known - 1,
+        "u_recall": 10.0,
+        "gt_acc_seen": 70.0,
+        "bytes": 30800,
+        "n_keyframes": 5,
+        **kw,
+    }
 
 
 class Summary(unittest.TestCase):
@@ -169,10 +180,17 @@ class Summary(unittest.TestCase):
         """Check table from synthetic runs."""
         with tempfile.TemporaryDirectory() as root:
             for seed, (clean, noisy) in enumerate([(14.0, 12.0), (16.0, 10.0)]):
-                write_run(root, f"20261213-10000{seed}_noise_base_clean_s{seed}", [metric_row("ncm", 1, 1.0, clean), metric_row("ncm", 2, 1.0, clean)])
+                write_run(
+                    root,
+                    f"20261213-10000{seed}_noise_base_clean_s{seed}",
+                    [metric_row("ncm", 1, 1.0, clean), metric_row("ncm", 2, 1.0, clean)],
+                )
                 # two alphas: the one with the better calibration mAP (second) is the one reported
-                write_run(root, f"20261213-10010{seed}_noise_base_uniform_p10_s{seed}",
-                          [metric_row("ncm", 2, 0.5, 99.0), metric_row("ncm", 2, 0.9, noisy)])
+                write_run(
+                    root,
+                    f"20261213-10010{seed}_noise_base_uniform_p10_s{seed}",
+                    [metric_row("ncm", 2, 0.5, 99.0), metric_row("ncm", 2, 0.9, noisy)],
+                )
             # a folder from an older submission of the same condition and seed is ignored
             write_run(root, "20261212-090000_noise_base_uniform_p10_s0", [metric_row("ncm", 2, 0.9, 50.0)])
             newest = SN.find_runs(root)
@@ -180,9 +198,9 @@ class Summary(unittest.TestCase):
             data, used = SN.collect(newest)
             self.assertEqual(data[("uniform", 10)]["ncm"]["known_map50"], [12.0, 10.0])
             md = SN.tables(data, used)
-            self.assertIn("15.00 ± 1.41 (n=2)", md)   # clean: mean and sample sd of 14 and 16
-            self.assertIn("11.00 ± 1.41 (n=2)", md)   # noisy: 12 and 10
-            self.assertNotIn("99.00", md)             # the worse-calibrated alpha is not reported
+            self.assertIn("15.00 ± 1.41 (n=2)", md)  # clean: mean and sample sd of 14 and 16
+            self.assertIn("11.00 ± 1.41 (n=2)", md)  # noisy: 12 and 10
+            self.assertNotIn("99.00", md)  # the worse-calibrated alpha is not reported
 
     def test_single_seed_is_marked(self):
         """Check single seed is marked."""

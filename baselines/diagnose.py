@@ -14,6 +14,7 @@ Uses test ground truth, so it is for understanding numbers only and never for tu
     plain NCM is what background proposals cost
 Writes results/<run_id>/diagnose.csv.
 """
+
 import argparse
 import json
 import os
@@ -50,7 +51,11 @@ def main():
     ap.add_argument("--max-test-shards", type=int, default=None)
     ap.add_argument("--task", type=int, default=0)
     ap.add_argument("--name", default="diagnose")
-    ap.add_argument("--train-shards", default=None, help="JSON {queue: [shards]} pinning the task-1 shards NCM learns from")
+    ap.add_argument(
+        "--train-shards",
+        default=None,
+        help="JSON {queue: [shards]} pinning the task-1 shards NCM learns from",
+    )
     a = ap.parse_args()
     n_seen = 20 * (a.task + 1)
     run_dir = runlog.start_run(a.name, vars(a), 0)
@@ -78,11 +83,14 @@ def main():
         gt_cover[g] = np.maximum(gt_cover[g], M_.max(0))
 
     known = (G["label"] < n_seen) & (G["difficult"] == 0)
-    stats = {"test_images": len(uniq), "proposals": len(P["image_id"]),
-             "proposals_per_image": len(P["image_id"]) / max(len(uniq), 1),
-             "proposal_recall_iou50_pct": 100 * float((gt_cover[known] >= 0.5).mean()),
-             "proposal_recall_iou70_pct": 100 * float((gt_cover[known] >= 0.7).mean()),
-             "proposals_matching_gt_iou50_pct": 100 * float((best_iou >= 0.5).mean())}
+    stats = {
+        "test_images": len(uniq),
+        "proposals": len(P["image_id"]),
+        "proposals_per_image": len(P["image_id"]) / max(len(uniq), 1),
+        "proposal_recall_iou50_pct": 100 * float((gt_cover[known] >= 0.5).mean()),
+        "proposal_recall_iou70_pct": 100 * float((gt_cover[known] >= 0.7).mean()),
+        "proposals_matching_gt_iou50_pct": 100 * float((best_iou >= 0.5).mean()),
+    }
     for k, v in stats.items():
         print(f"{k}: {v:.2f}" if isinstance(v, float) else f"{k}: {v}")
     rows = [{"setting": "stats", **stats}]
@@ -100,7 +108,9 @@ def main():
         r = owod_eval.evaluate_owod(dets, a.task, ann, imageset)
         rows.append({"setting": name, **{k: r[k] for k in ("known_map50", "u_recall", "a_ose", "wi")}})
         runlog.write_metrics(run_dir, rows, "diagnose.csv")
-        print(f"{name:<36} known mAP {r['known_map50']:6.2f}  U-Recall {r['u_recall']:6.2f}  A-OSE {r['a_ose']:6d}  WI {r['wi']:.4f}")
+        print(
+            f"{name:<36} known mAP {r['known_map50']:6.2f}  U-Recall {r['u_recall']:6.2f}  A-OSE {r['a_ose']:6d}  WI {r['wi']:.4f}"
+        )
 
     # oracle: class of the best-overlapping ground truth (future classes become unknown), confidence = IoU
     m = best_iou >= 0.5
@@ -124,11 +134,19 @@ def main():
     val = data.read_queue("q1_val", "G")
     Xv, yv = data.seen_gt(val, n_seen)
     tau, scale = detect.choose_threshold(ncm.scores(data.prep(Xv)).max(1))
-    S = np.concatenate([ncm.scores(data.prep(P["feat"][i:i + 16384])) for i in range(0, len(P["feat"]), 16384)])
+    S = np.concatenate(
+        [ncm.scores(data.prep(P["feat"][i : i + 16384])) for i in range(0, len(P["feat"]), 16384)]
+    )
     report("NCM", detect.make_detections(P["image_id"], P["box"], S, tau, scale))
-    report("NCM, background proposals dropped", detect.make_detections(P["image_id"][m], P["box"][m], S[m], tau, scale))
+    report(
+        "NCM, background proposals dropped",
+        detect.make_detections(P["image_id"][m], P["box"][m], S[m], tau, scale),
+    )
     # threshold just below the lowest score: every proposal known, confidences still ordered by score
-    report("NCM, no unknowns (all known)", detect.make_detections(P["image_id"], P["box"], S, float(S.max(1).min()) - 1e-3, scale))
+    report(
+        "NCM, no unknowns (all known)",
+        detect.make_detections(P["image_id"], P["box"], S, float(S.max(1).min()) - 1e-3, scale),
+    )
     os.remove(imageset)
 
 

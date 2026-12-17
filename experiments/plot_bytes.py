@@ -11,6 +11,7 @@ scale): known mAP and previously-known mAP after the chosen task, each at the ca
 memory is drawn in blue, with a hollow marker joined by a thin line for its size with deltas kept (main configuration
 only). Its ablations (other K, one keyframe per class) are blue too. The baselines are gray. Every point carries its name, so colour never has to.
 """
+
 import argparse
 import csv
 import os
@@ -36,16 +37,26 @@ def pretty(method):
         return "memory" if k == "K256" else f"mem. {k}"
     if method.startswith("linear_replay_"):
         return "replay " + method.rsplit("_", 1)[1].replace("MB", " MB")
-    return {"knn": "1-NN", "ncm": "NCM", "slda": "SLDA", "linear_ft": "linear fine-tuned",
-            "linear_joint": "linear joint"}.get(method, method)
+    return {
+        "knn": "1-NN",
+        "ncm": "NCM",
+        "slda": "SLDA",
+        "linear_ft": "linear fine-tuned",
+        "linear_joint": "linear joint",
+    }.get(method, method)
 
 
 def points(results, scorer, rule, task, seed=None):
     """Rows (label, is_memory, bytes, bytes_with_deltas, known, prev, run) for the chosen rule and task."""
     tag = TAG[scorer]
     if rule == "share":
-        runs = [f"full_rank_{'gf' if tag == 'geomfeat' else 'geom'}", f"full_kf_{tag}", f"abl_kf_K32_{tag}",
-                f"abl_kf_K64_{tag}", f"abl_kf_one_{tag}"]
+        runs = [
+            f"full_rank_{'gf' if tag == 'geomfeat' else 'geom'}",
+            f"full_kf_{tag}",
+            f"abl_kf_K32_{tag}",
+            f"abl_kf_K64_{tag}",
+            f"abl_kf_one_{tag}",
+        ]
     else:
         runs = [f"full_base_heldout_{tag}", f"full_kf_heldout_{tag}"]
     out = []
@@ -57,8 +68,17 @@ def points(results, scorer, rule, task, seed=None):
             if t != task:
                 continue
             wd = r.get("total_bytes_with_deltas", r.get("bytes_with_deltas"))
-            out.append((pretty(m), m.startswith("keyframe_"), float(r.get("total_bytes", r["bytes"])), float(wd) if wd not in (None, "") else None,
-                        float(r["known_map50"]), float(r["prev_map50"]), os.path.basename(d)))
+            out.append(
+                (
+                    pretty(m),
+                    m.startswith("keyframe_"),
+                    float(r.get("total_bytes", r["bytes"])),
+                    float(wd) if wd not in (None, "") else None,
+                    float(r["known_map50"]),
+                    float(r["prev_map50"]),
+                    os.path.basename(d),
+                )
+            )
     return out
 
 
@@ -71,7 +91,9 @@ def panel(ax, pts, col, ylabel, main_label):
             ax.plot([x, p[3]], [y, y], color=color, lw=1, zorder=1)
             ax.scatter([p[3]], [y], s=64, facecolors="white", edgecolors=color, linewidths=2, zorder=2)
         ax.scatter([x], [y], s=64, color=color, edgecolors="white", linewidths=2, zorder=3)
-        notes.append(ax.annotate(p[0], (x, y), xytext=(6, 4), textcoords="offset points", fontsize=8, color=TEXT))
+        notes.append(
+            ax.annotate(p[0], (x, y), xytext=(6, 4), textcoords="offset points", fontsize=8, color=TEXT)
+        )
     ax.set_xscale("log")
     ax.set_xlabel("stored bytes (log scale; hollow = memory with deltas kept)", color=TEXT)
     ax.set_ylabel(ylabel, color=TEXT)
@@ -87,7 +109,16 @@ def panel(ax, pts, col, ylabel, main_label):
 
 def unclash(fig, ax, notes):
     """Place each label at the first of a few spots around its point that overlaps no other label and no marker."""
-    spots = [(6, 4, "left"), (6, -12, "left"), (-6, 4, "right"), (-6, -12, "right"), (0, 9, "center"), (0, -17, "center"), (6, -24, "left"), (0, 20, "center")]
+    spots = [
+        (6, 4, "left"),
+        (6, -12, "left"),
+        (-6, 4, "right"),
+        (-6, -12, "right"),
+        (0, 9, "center"),
+        (0, -17, "center"),
+        (6, -24, "left"),
+        (0, 20, "center"),
+    ]
     fig.canvas.draw()
     r = fig.canvas.get_renderer()
     marks = []
@@ -101,7 +132,9 @@ def unclash(fig, ax, notes):
             n.set_position((dx, dy))
             n.set_ha(ha)
             box = n.get_window_extent(r)
-            inside = ax.get_window_extent(r).contains(box.x0, box.y0) and ax.get_window_extent(r).contains(box.x1, box.y1)
+            inside = ax.get_window_extent(r).contains(box.x0, box.y0) and ax.get_window_extent(r).contains(
+                box.x1, box.y1
+            )
             if inside and not any(box.overlaps(b) for b in placed + marks):
                 break
         else:
@@ -126,13 +159,26 @@ def main():
 
     # section: figure, two panels over the same bytes axis
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharex=True, layout="constrained")
-    main_label = next((p[0] for p in pts if p[1] and (p[6].rsplit("_s",1)[0].endswith(f"full_kf_{TAG[a.scorer]}")
-                                                or p[6].rsplit("_s",1)[0].endswith(f"full_kf_heldout_{TAG[a.scorer]}"))), None)
+    main_label = next(
+        (
+            p[0]
+            for p in pts
+            if p[1]
+            and (
+                p[6].rsplit("_s", 1)[0].endswith(f"full_kf_{TAG[a.scorer]}")
+                or p[6].rsplit("_s", 1)[0].endswith(f"full_kf_heldout_{TAG[a.scorer]}")
+            )
+        ),
+        None,
+    )
     for ax, col, name in ((axes[0], 4, "known mAP"), (axes[1], 5, "previously-known mAP")):
         unclash(fig, ax, panel(ax, pts, col, f"{name} after task {a.task}", main_label))
     rule = "share 0.95" if a.rule == "share" else "held-out share"
-    fig.suptitle(f"Accuracy against storage, M-OWODB task {a.task} (threshold: {rule}; objectness: {a.scorer})",
-                 color=TEXT, fontsize=11)
+    fig.suptitle(
+        f"Accuracy against storage, M-OWODB task {a.task} (threshold: {rule}; objectness: {a.scorer})",
+        color=TEXT,
+        fontsize=11,
+    )
     for ext in ("png", "pdf"):
         fig.savefig(f"{a.out}.{ext}", dpi=200)
 

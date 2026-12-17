@@ -4,6 +4,7 @@ Authors: Atharva Keskar, Romit Basak, Darshan Kedari
 Date: 2026-11-27
 CS 7170 Advanced Perception
 """
+
 import multiprocessing as mp
 import os
 import sys
@@ -56,7 +57,7 @@ class ClaimTests(unittest.TestCase):
 
     def test_racing_workers_claim_each_shard_once(self):
         """Eight processes racing over the same 40 shards claim every shard exactly once."""
-        with mp.Pool(8) as pool:
+        with mp.get_context("spawn").Pool(8) as pool:
             got = pool.map(_grab, [(self.dir.name, 40, w) for w in range(8)])
         flat = sorted(k for g in got for k in g)
         self.assertEqual(flat, list(range(40)))

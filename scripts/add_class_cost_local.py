@@ -16,12 +16,12 @@ script checks that on the exports. The baselines' cost is worked out from how ea
   1-NN        every training crop of the class, D numbers each
 Replay is not listed: it holds a fixed budget however many classes it learns.
 """
+
 import argparse
 import csv
 import os
 import sys
 
-import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -101,13 +101,29 @@ def cost_table(feats, hard=True, part=False):
         unchanged = prev is None or all(now.get(c) == v for c, v in prev.items())
         for c in classes + ([BG] if t == 1 and BG in now else []):
             kf, floats = now[c]
-            rows.append({"task": t, "class": c if c != BG else "background", "keyframes": kf, "memory_bytes": floats * BYTES,
-                         "ncm_bytes": dim * BYTES, "slda_bytes": dim * BYTES, "linear_bytes": (dim + 1) * BYTES,
-                         "knn_bytes": counts.get(c, 0) * dim * BYTES, "train_rows": counts.get(c, 0)})
+            rows.append(
+                {
+                    "task": t,
+                    "class": c if c != BG else "background",
+                    "keyframes": kf,
+                    "memory_bytes": floats * BYTES,
+                    "ncm_bytes": dim * BYTES,
+                    "slda_bytes": dim * BYTES,
+                    "linear_bytes": (dim + 1) * BYTES,
+                    "knn_bytes": counts.get(c, 0) * dim * BYTES,
+                    "train_rows": counts.get(c, 0),
+                }
+            )
         total = sum(f for _, f in now.values()) * BYTES
-        summary.append({"task": t, "classes_added": len(classes), "memory_total_bytes": total,
-                        "memory_increase_bytes": total - (sum(f for _, f in prev.values()) * BYTES if prev else 0),
-                        "old_classes_unchanged": unchanged})
+        summary.append(
+            {
+                "task": t,
+                "classes_added": len(classes),
+                "memory_total_bytes": total,
+                "memory_increase_bytes": total - (sum(f for _, f in prev.values()) * BYTES if prev else 0),
+                "old_classes_unchanged": unchanged,
+            }
+        )
         prev = now
     return rows, summary
 
@@ -144,12 +160,16 @@ def main():
     rows, summary = cost_table(a.feats, hard=not a.nohard, part=a.part)
     if not rows:
         raise SystemExit(f"no memory_inc*.bin in {a.feats}; run `coco-inc` first")
-    print("task | classes | memory total | increase | old classes unchanged | per class (bytes): memory / NCM / linear / 1-NN")
+    print(
+        "task | classes | memory total | increase | old classes unchanged | per class (bytes): memory / NCM / linear / 1-NN"
+    )
     for s in summary:
         r = [x for x in rows if x["task"] == s["task"] and x["class"] != "background"]
-        print(f"{s['task']:>4} | {s['classes_added']:>7} | {s['memory_total_bytes']:>12,} | {s['memory_increase_bytes']:>8,} | "
-              f"{str(s['old_classes_unchanged']):<21} | {mean(r, 'memory_bytes'):>9,.0f} / {mean(r, 'ncm_bytes'):,.0f} / "
-              f"{mean(r, 'linear_bytes'):,.0f} / {mean(r, 'knn_bytes'):,.0f}")
+        print(
+            f"{s['task']:>4} | {s['classes_added']:>7} | {s['memory_total_bytes']:>12,} | {s['memory_increase_bytes']:>8,} | "
+            f"{str(s['old_classes_unchanged']):<21} | {mean(r, 'memory_bytes'):>9,.0f} / {mean(r, 'ncm_bytes'):,.0f} / "
+            f"{mean(r, 'linear_bytes'):,.0f} / {mean(r, 'knn_bytes'):,.0f}"
+        )
     if a.out:
         with open(a.out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0]))

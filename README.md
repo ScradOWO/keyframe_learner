@@ -1,90 +1,36 @@
 # Open-World Keyframe Detection
 
-**CS 7170 Advanced Perception** · Northeastern University · Fall 2026
+Atharva Keskar, Romit Basak, Darshan Kedari<br>
+CS 7170 Advanced Perception · Northeastern University · December 16, 2026<br>
+**Operating systems** · Linux, Windows
 
-| Final project | Details |
-|---|---|
-| Team members | Atharva Keskar, Romit Basak, Darshan Kedari |
-| Date | December 15, 2026 |
-| Operating system | CachyOS Linux (x86-64). We also ran evaluations on Linux on Explorer and Modal. |
-| Time travel days | 0 requested. The final project has a fixed deadline. |
+We built a detector that names objects it knows, flags unfamiliar objects as unknown and learns new classes over time. We wanted to see how much of the training data we could discard while still recognizing the first classes we taught it.
 
-[Compile and test](#compile-and-test) · [Run the detector](#run-detection-on-a-photo) · [Results](docs/results/README.md) · [PowerPoint](presentation/Open-World-Keyframe-Detection.pptx)
+We tested it on M-OWODB, adding 20 classes at a time until we reached 80. Counting two bytes per value, our reference memory used **1.58 MB** for all 80 classes. Keeping all the training features for nearest-neighbor search used **598.54 MB**. Both methods use the same frozen vision models, which we exclude from these figures. After we added the last 60 classes, average precision on the first 20 had dropped by **0.78 points**. That was the smallest drop we saw in our experiments.
 
-## Project overview
+[Presentation](presentation/Open-World-Keyframe-Detection.pptx) · [Results](#results) · [Compile and test](#compile-and-test) · [Run on a photo](#run-detection-on-a-photo)
 
-Can a detector recognize familiar objects, flag unfamiliar ones and learn new classes without retaining every past example? We tested this on 80 classes introduced in four M-OWODB tasks. SAM proposes boxes. Frozen DINOv2 encodes each image crop as 768 numbers. A Rust learner represents each class with one or more local groups called keyframes. Each stores a center, directions of variation and a measure of spread.
+The course project is on `main`. We kept the earlier learner and research prototypes on [experimental](https://github.com/ScradOWO/keyframe_learner/tree/experimental).
 
-The cheapest encoding wins. If even that encoding costs too much, the crop is unknown. The learner freezes old keyframes after each task. New classes can still win predictions on old objects.
+## How it works
 
-![On the same COCO test photo the model labels the dog correctly in both tasks. The second box changes from person to frisbee after Task 3 introduces the class.](docs/detections/dog-frisbee.jpg)
+SAM proposes boxes and DINOv2 turns each crop into 768 numbers. We keep both networks frozen. Our Rust learner fits the class memory directly from those features without gradient updates. We also fit a separate logistic regression on Task 1 to rank the boxes and keep it fixed for every method.
 
-The model keeps the dog label and corrects its mistake on the Frisbee. The numbers are ranking scores. See [eight test images with predictions and photo credits](docs/detections/README.md) or explore [how the memory works](docs/figures/README.md).
+A keyframe summarizes a group of similar examples from one class. It stores their center, the directions they vary in and how much they vary. To label a crop, we find the keyframe that can describe it in the fewest bits. If the cost is still above a cutoff we set on held-out images, we label the crop **unknown**.
 
-## Compile and test
+We freeze the keyframes after each task. Adding a class can still change a prediction because the new keyframes compete with the old ones.
 
-Open [the interactive demo](docs/memory_demo.html) in a browser after downloading the project. Move the query, try **Empty gap**, then select **Close call** and switch tasks. The 2D examples illustrate nearest neighbor, class means and keyframes with synthetic inputs.
+![The dog keeps its label. The same Frisbee is labeled person in Task 2 and frisbee in Task 3.](docs/detections/dog-frisbee.jpg)
 
-Run the commands below from the repository root in Bash or fish. We tested Python 3.12.15 and Rust 1.99.1 with Cargo. Both Rust programs build offline with the standard library. The checks below need no GPU, model downloads or training data.
+In Task 2, the detector should have called the Frisbee unknown. It called it a person. Once we introduced Frisbees in Task 3, it got the same box right and kept the dog label. The numbers on the boxes are ranking scores.
 
-The [memory manifest](memory/Cargo.toml), [COCO manifest](local_coco/Cargo.toml), [Python requirements](requirements.txt), [submission tests](tests/test_submission.py) and [trained checkpoints](demo/reference/kf/main/) are included. All commands use paths relative to the submission root. The commands create the virtual environment, build directories and demo outputs locally.
+[More predictions and photo credits](docs/detections/README.md) · [Keyframe diagrams](docs/figures/README.md) · [Memory design](docs/memory.md)
 
-### Compile both Rust programs
+## Results
 
-```bash
-cargo build --manifest-path memory/Cargo.toml --release --locked --offline
-cargo build --manifest-path local_coco/Cargo.toml --release --locked --offline
-```
+We trained on 389,421 labeled boxes and held out 3,978 images for calibration. After each task, we evaluated every method on the same 9,119 test images using the same 763,155 proposed boxes. We set the ranking weight to 0.5 and calibrated the cutoff to accept 95% of known boxes.
 
-The build produces `memory/target/release/kfmem` for detection and `local_coco/target/release/coco-inc` for the separate COCO crop study.
-
-### Check the submitted results and run the memory
-
-```bash
-python3 -m unittest discover -s tests -p test_submission.py
-cargo test --manifest-path memory/Cargo.toml --release --locked --offline
-cargo test --manifest-path local_coco/Cargo.toml --release --locked --offline
-memory/target/release/kfmem info --state demo/reference/kf/main/state4.kfm
-```
-
-The Python check verifies the archived results and checkpoints using only the standard library. The final command reads the supplied Task 4 memory. Expect 137 keyframes, 256 dimensions and up to 16 directions per keyframe.
-
-### Install Python dependencies and run all tests
-
-Use Python 3.12 with `venv` and `pip`. Package installation requires internet access. Matplotlib enables the optional chart test.
-
-```bash
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m pip install matplotlib
-.venv/bin/python -m unittest discover -s tests
-```
-
-## Run detection on a photo
-
-After the build and Python setup above, download the pretrained SAM and DINOv2 weights once. The [reference model guide](demo/reference/README.md) describes the included files. The commands download the weights to `datasets/ore_explorer/weights/` by default and a [public sample photo](https://github.com/scikit-image/scikit-image/blob/v0.24.0/skimage/data/chelsea.png) to `results/` using curl. You can run this example on a CPU without the COCO or VOC datasets.
-
-```bash
-.venv/bin/python pipeline/download_weights.py
-mkdir -p results
-curl -fL https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/chelsea.png -o results/chelsea.png
-.venv/bin/python scripts/keyframe_demo.py demo/reference results/chelsea.png results/photo --device cpu --top 3
-```
-
-To try another photo, pass its path instead of `results/chelsea.png` to the demo. Use a new output directory for each run. For an NVIDIA GPU with a CUDA-enabled PyTorch build, replace `--device cpu` with `--device cuda`.
-
-Open the generated images `results/photo/task1.jpg` through `results/photo/task4.jpg` to compare the three highest-ranked detections after each task. The matching JSON files contain all detections after duplicate suppression, including labels, ranking scores and box coordinates.
-
-### Reproduce the experiments
-
-- [Full detection benchmark](docs/reproduce.md) covers the VOC and COCO data layout, feature extraction, training, evaluation and ablations.
-- [COCO crop study](docs/results/coco/README.md#reproduce-the-study) explains how to run label noise, screening and cluster promotion with the separate crop cache.
-
-The training images, masks and feature caches are external to the submission.
-
-## Results on the full benchmark
-
-The study uses **389,421 labeled training boxes**, 3,978 calibration images and **9,119 unique test images**. The shared test cache contains 763,155 proposals. Results below use the same ranking weight (α = 0.5) and a cutoff calibrated to accept 95% of known calibration boxes. Loss is the decrease in AP on the original 20 classes from task 1 to task 4. Lower loss is better.
+Task 4 mAP50 covers all 80 classes. We measure forgetting by the drop in AP on the first 20 classes between Tasks 1 and 4.
 
 | Method | Seeds | Task 4 mAP50 ↑ | Task 1 AP loss ↓ | Inference MB ↓ |
 |---|---:|---:|---:|---:|
@@ -97,17 +43,88 @@ The study uses **389,421 labeled training boxes**, 3,978 calibration images and 
 | Joint linear head | 1 | 11.33 | 1.46 | 598.663 |
 | Fine-tuned linear head | 1 | 1.02 | 23.72 | 0.123 |
 
-The reference lost fewer AP points than matched replay. The exploratory memory used 98.4% fewer inference bytes than 1-NN. Streaming LDA came within 0.22 mAP50 points while using substantially less storage than the exploratory memory. Single-seed baselines limit the conclusions we can draw from small gaps.
+We used the same accounting rule for every method, counting two bytes per floating-point value and excluding the shared SAM and DINOv2 models. The Rust checkpoints on disk use 32-bit floats. In the table, K is the number of feature dimensions and q sets the cost of adding a keyframe.
 
-Memory budgets charge two bytes per float across methods. The actual Rust checkpoints use 32-bit floats. The parameter q controls the cost of adding a keyframe. It does not change checkpoint precision.
+We gave up some accuracy to save space. With every training example available, 1-NN scored 9.76 mAP50 against our 8.55. Streaming LDA also scored higher and used less memory, but lost 2.52 AP points on the first 20 classes. We ran several baselines with a single seed, so we’re cautious about small differences.
 
-[All results and limitations](docs/results/README.md) · [Comparison CSV](docs/results/comparison.csv) · [Full reproduction instructions](docs/reproduce.md)
+We also measured how often the detector found objects from classes it had yet to learn. Our reference model’s unknown recall was 12.04% after Task 1, 14.76% after Task 2 and 6.19% after Task 3. By Task 4 all 80 classes were known.
 
-## What happens when labels are wrong?
+[Full results and limitations](docs/results/README.md) · [Comparison CSV](docs/results/comparison.csv) · [Evaluation protocol](docs/eval_protocol.md)
 
-[Darshan’s COCO study](docs/results/coco/README.md) covers noisy labels, screening and a simulated teacher that names clusters of unfamiliar objects. In the [clean rerun](docs/results/coco/clean_bytes.csv), keyframes correctly named 73.9% of the original classes’ test crops after learning all four tasks. This separate study measures classification on annotated crops. Rerunning the crop sweeps requires a separate COCO feature cache that is excluded from the submission. Naming 80 clusters per task instead of 20 raised all-class accuracy from 59.3% to 62.0% (clean labels: 65.8%). In the [label review study](docs/results/coco/review_local.md), reviewing the 10,000 training crops the memory found most suspicious fixed 3,945 of the wrong labels and recovered most of the loss from 20% label noise. The simulated reviewer corrected a copy of the training labels. We then trained a fresh memory on that copy.
+### Label noise
 
-## Code map
+In [Darshan’s COCO study](docs/results/coco/README.md), we tested how well the memory classified individual crops when some training labels were wrong. With 20% nearest-class label noise, we ranked the crops by how strongly the memory favored a different label. A [simulated review of the top 10,000](docs/results/coco/review_local.md) corrected 3,945 labels. When we trained again on the corrected copy, accuracy across all classes rose from 60.6% to 63.6%.
+
+## Compile and test
+
+```bash
+git clone --branch main --single-branch https://github.com/ScradOWO/keyframe_learner.git
+cd keyframe_learner
+```
+
+Open [docs/memory_demo.html](docs/memory_demo.html) from your local copy in a browser. Try **Empty gap** to see how keyframes and class means differ. Then select **Close call** and switch tasks to see how a new class can change a prediction. The demo uses synthetic points and runs offline.
+
+Run the commands below from the folder containing this README. We tested them on Linux with Python 3.12.15 and Rust 1.99.1. On Windows, use a Linux shell through WSL for the full test suite and photo demo. Some scripts depend on Bash and Unix file locking.
+
+### Check the saved results
+
+This check uses only the Python standard library. It verifies the benchmark counts, recomputes the reported comparisons and checks the four checkpoint headers and file sizes. Expect three tests and an `OK` summary.
+
+```bash
+python3 -m unittest discover -s tests -p test_submission.py
+```
+
+### Build and test the Rust code
+
+We use [kfmem](memory/) for detection and [coco-inc](local_coco/) for the separate COCO crop experiments. Both build offline with Cargo.
+
+```bash
+cargo build --manifest-path memory/Cargo.toml --release --locked --offline
+cargo build --manifest-path local_coco/Cargo.toml --release --locked --offline
+
+cargo test --manifest-path memory/Cargo.toml --release --locked --offline
+cargo test --manifest-path local_coco/Cargo.toml --release --locked --offline
+memory/target/release/kfmem info --state demo/reference/kf/main/state4.kfm
+```
+
+The last command reads our [Task 4 checkpoint](demo/reference/kf/main/state4.kfm). It should report 137 keyframes, 256 dimensions and up to 16 directions per keyframe.
+
+### Run the full test suite
+
+Build the Rust programs first so the Python tests can call them. Installing the [Python dependencies](requirements.txt) requires internet access. Matplotlib is only needed for the plotting test. The tests run on CPU without downloading model weights or datasets.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install matplotlib
+.venv/bin/python -m unittest discover -s tests
+```
+
+## Run detection on a photo
+
+We included [the four trained memories](demo/reference/README.md). After the setup above, download the SAM and DINOv2 weights once. The example below uses a [sample photo from scikit-image](https://github.com/scikit-image/scikit-image/blob/v0.24.0/skimage/data/chelsea.png).
+
+```bash
+.venv/bin/python pipeline/download_weights.py
+mkdir -p results
+curl -fL https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/chelsea.png -o results/chelsea.png
+.venv/bin/python scripts/keyframe_demo.py demo/reference results/chelsea.png results/photo --device cpu --top 3
+```
+
+Open `results/photo/task1.jpg` through `results/photo/task4.jpg` to compare the top three detections after each task. Each image has a matching JSON file with all detections left after duplicate boxes were removed.
+
+To use your own photo, replace `results/chelsea.png` with its path and choose a new output folder. If you have an NVIDIA GPU and a CUDA build of PyTorch, you can use `--device cuda`.
+
+## Reproducing our experiments
+
+The repository includes the code, split lists, results and four trained checkpoints. The full benchmark also needs the VOC and COCO datasets and a GPU for feature extraction. The tests and single-photo demo run without those datasets.
+
+- [Detection benchmark](docs/reproduce.md) covers the VOC and COCO data layout, feature extraction, training and evaluation. We used the original [ORE evaluator](eval/ore_ref/) and [splits](eval/splits/ore_m_owodb/).
+- [COCO crop experiments](docs/results/coco/README.md#reproduce-the-study) use a separate feature cache for label noise, review and cluster promotion.
+
+We used DeckCraft CLI to [build the slides](presentation/build_deck.py). The optional [cloud experiments](experiments/modal_study.py) require the Modal Python package, a configured account and volumes.
+
+## Code
 
 | Directory | Purpose |
 |---|---|
@@ -120,4 +137,4 @@ Memory budgets charge two bytes per float across methods. The actual Rust checkp
 | [scripts](scripts/) | Run the photo demo, prepare noisy labels and evaluate the COCO crop studies |
 | [tests](tests/) | Data isolation, scoring, calibration, evaluator and submission checks |
 
-[Memory design](docs/memory.md) · [Baseline methods](docs/baselines.md) · [Cache format](docs/cache_format.md) · [Evaluation protocol](docs/eval_protocol.md)
+[Baseline methods](docs/baselines.md) · [Cache format](docs/cache_format.md)

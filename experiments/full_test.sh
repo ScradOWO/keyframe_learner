@@ -10,8 +10,12 @@ export HOME="$XDG_CACHE_HOME" HF_HOME="$XDG_CACHE_HOME/hf" MPLCONFIGDIR="$XDG_CA
 export PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
 mkdir -p "$TMPDIR" "$XDG_CACHE_HOME" "$KF_RESULTS"
 exec 9>"$KF_RESULTS/lock"
-flock -n 9 || { echo "Another full test is running." >&2; exit 1; }
-[[ -x memory/target/release/kfmem ]] || { echo "Missing memory/target/release/kfmem" >&2; exit 1; }
+flock -n 9 || {
+    echo "Another full test is running." >&2; exit 1
+}
+[[ -x memory/target/release/kfmem ]] || {
+    echo "Missing memory/target/release/kfmem" >&2; exit 1
+}
 exec > >(tee -a "$KF_RESULTS/progress.log")
 trap 'echo "Stopped. Rerun bash experiments/full_test.sh to resume."' INT
 echo "[$(date)] Phase 1/3 | Full ORE test set, pilot training | Resume enabled"
@@ -22,7 +26,7 @@ jobs=(fullwidth:0 ref:0 simple:0 knn:0 linear:0 fullwidth:1 ref:1 linear:1 fullw
 for i in "${!jobs[@]}"; do
     job=${jobs[i]%:*}
     seed=${jobs[i]#*:}
-    echo "[$(date)] Phase 2/3 | Job $((i+1))/${#jobs[@]} | $job seed $seed"
+    echo "[$(date)] Phase 2/3 | Job $((i + 1))/${#jobs[@]} | $job seed $seed"
     logs=("$KF_RESULTS"/*_"$job"_s"$seed"/run.log)
     last=${logs[-1]}
     if [[ -s $last && -s ${last%/*}/metrics.csv && -s ${last%/*}/per_class.csv ]] && grep -q '^done in ' "$last"; then

@@ -44,8 +44,7 @@ decode with pycocotools using size `[h, w]`.
 
 768-d DINOv2 ViT-B/14 CLS token after the final layernorm (`pooler_output`), computed in fp16 and stored as float16.
 Crop: square around the box with 10% context on each side, bicubic resize to 224 x 224 in sRGB, ImageNet mean and std.
-DINOv2 only ever sees standard sRGB crops. Rows are stored as the encoder produced them. The old Rust reader rescaled every
-row to RMS 1 on load; any reader that does so must state it.
+The cache stores the raw DINOv2 output. When loading the features, `prep` in [baselines/data.py](../baselines/data.py) scales each row to unit root mean square.
 
 ## What the cache contains about labels
 

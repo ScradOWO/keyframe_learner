@@ -11,6 +11,7 @@ TABLE.txt is the printed table of cil_baselines.py (for example clean_s0.txt fro
 (the forgetting measure) and on all seen objects after task 4. The memory is blue and the baselines gray, as in
 experiments/plot_bytes.py, and every point carries its name.
 """
+
 import argparse
 import csv
 import os
@@ -19,9 +20,16 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from summarize_noise_local import parse_table  # noqa: E402
 
-SHORT = {"keyframe memory": "memory", "NCM": "NCM", "SLDA": "SLDA", "1-NN": "1-NN",
-         "linear, joint": "linear joint (keeps all data)", "linear, task by task, no replay": "linear fine-tuned",
-         "linear + replay, same MB": "replay (same MB)", "linear + replay, including delta budget": "replay (+ delta MB)"}
+SHORT = {
+    "keyframe memory": "memory",
+    "NCM": "NCM",
+    "SLDA": "SLDA",
+    "1-NN": "1-NN",
+    "linear, joint": "linear joint (keeps all data)",
+    "linear, task by task, no replay": "linear fine-tuned",
+    "linear + replay, same MB": "replay (same MB)",
+    "linear + replay, including delta budget": "replay (+ delta MB)",
+}
 
 
 def points(table_text):
@@ -36,7 +44,17 @@ def points(table_text):
     """
     out = []
     for name, c in parse_table(table_text).items():
-        out.append((SHORT.get(name, name), name == "keyframe memory", c["mb"] * 1e6, None, c["t1_after_T4"], c["all_after_T4"], name))
+        out.append(
+            (
+                SHORT.get(name, name),
+                name == "keyframe memory",
+                c["mb"] * 1e6,
+                None,
+                c["t1_after_T4"],
+                c["all_after_T4"],
+                name,
+            )
+        )
     return sorted(out, key=lambda p: p[2])
 
 
@@ -52,12 +70,16 @@ def draw(pts, out, title):
         None. Writes OUT.png and OUT.pdf.
     """
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from plot_bytes import TEXT, panel, unclash
 
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharex=True, layout="constrained")
-    for ax, col, name in ((axes[0], 4, "task-1 objects after task 4"), (axes[1], 5, "all seen objects after task 4")):
+    for ax, col, name in (
+        (axes[0], 4, "task-1 objects after task 4"),
+        (axes[1], 5, "all seen objects after task 4"),
+    ):
         unclash(fig, ax, panel(ax, pts, col, f"accuracy on {name} (%)", "memory"))
         ax.set_xlabel("Model budget in bytes (log scale)")
     fig.suptitle(title, color=TEXT, fontsize=11)
@@ -84,7 +106,11 @@ def main():
     if not pts:
         raise SystemExit(f"no method rows found in {a.table}")
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    draw(pts, a.out, f"COCO crop classification after four tasks · {os.path.splitext(os.path.basename(a.table))[0]}")
+    draw(
+        pts,
+        a.out,
+        f"COCO crop classification after four tasks · {os.path.splitext(os.path.basename(a.table))[0]}",
+    )
     with open(f"{a.out}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["method", "bytes", "task1_acc_after_T4", "all_seen_acc_after_T4"])

@@ -1,6 +1,8 @@
 # Unknown -> labeled: cluster-named labels against ground truth
 
-Rerun by Darshan Kedari at commit `a4764f8` with every class that the teacher left unnamed excluded from prediction (the same rule as `scripts/cil_baselines.py` here), so the NCM and SLDA rows are valid. It adds k=80. Individual run logs are not included.
+Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · December 16, 2026
+
+Darshan Kedari ran the cluster promotion study with up to 80 clusters per task. The [classifiers](../../../scripts/cil_baselines.py) can predict only classes named by the simulated teacher. The tables summarize the runs. Individual logs are unavailable.
 
 ## What the simulated teacher got right
 

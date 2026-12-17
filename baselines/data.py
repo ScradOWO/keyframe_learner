@@ -4,14 +4,14 @@ Authors: Atharva Keskar, Romit Basak, Darshan Kedari
 Date: 2026-11-24
 CS 7170 Advanced Perception
 
-Every baseline reads the cache written by pipeline/extract.py (layout in docs/cache_format.md), so all methods see the
-same proposals and the same features. Features are scaled so each row has root-mean-square 1 (`prep`), the scaling the
-old Rust reader applied; the cache itself keeps the encoder's raw values.
+All methods read the same proposals and raw feature vectors from the cache written by pipeline/extract.py.
+The prep function scales each feature vector to unit RMS before learning or scoring. See docs/cache_format.md.
 
 Learning data for task t (0-based) is the ground-truth boxes of the classes introduced in task t, taken only from images
 listed in `t<t+1>_train.txt` that are neither test nor calibration images. Boxes of any other class are never returned,
 so no method can read the label of a class from a later task.
 """
+
 import json
 import os
 import sys
@@ -39,9 +39,16 @@ def read_shard(qdir, k):
     feat = np.fromfile(base + ".feat.f16", dtype="<f2").reshape(-1, C.FEAT_DIM)
     if not cols:
         return empty_rows(feat[:0])
-    out = {"image_id": np.array(cols[0]), "kind": np.array(cols[1]), "label": np.array(cols[2], int),
-           "difficult": np.array(cols[3], int), "box": np.array(cols[4:8], np.float32).T,
-           "sam_iou": np.array(cols[8], np.float32), "area": np.array(cols[9], np.float64), "feat": feat}
+    out = {
+        "image_id": np.array(cols[0]),
+        "kind": np.array(cols[1]),
+        "label": np.array(cols[2], int),
+        "difficult": np.array(cols[3], int),
+        "box": np.array(cols[4:8], np.float32).T,
+        "sam_iou": np.array(cols[8], np.float32),
+        "area": np.array(cols[9], np.float64),
+        "feat": feat,
+    }
     assert len(out["image_id"]) == len(feat), f"{base}: row count and feature count differ"
     return out
 
@@ -71,8 +78,16 @@ def read_queue(queue, kind, root=None, max_shards=None, shards=None):
 
 def empty_rows(feat):
     """Row dict with no rows, same keys as read_shard."""
-    return {"image_id": np.array([], str), "kind": np.array([], str), "label": np.zeros(0, int), "difficult": np.zeros(0, int),
-            "box": np.zeros((0, 4), np.float32), "sam_iou": np.zeros(0, np.float32), "area": np.zeros(0), "feat": feat}
+    return {
+        "image_id": np.array([], str),
+        "kind": np.array([], str),
+        "label": np.zeros(0, int),
+        "difficult": np.zeros(0, int),
+        "box": np.zeros((0, 4), np.float32),
+        "sam_iou": np.zeros(0, np.float32),
+        "area": np.zeros(0),
+        "feat": feat,
+    }
 
 
 def load_sizes(index_path=None):
@@ -130,7 +145,14 @@ def learning_set(gt, roles, task):
 
     gt: rows of kind 'G' (from `read_queue`). Difficult/crowd boxes are dropped. Returns (X float16, y int)."""
     role = f"t{task + 1}_train"
-    ok = np.fromiter((role in roles.get(i, ()) and "test" not in roles[i] and "val" not in roles[i] for i in gt["image_id"]), bool, len(gt["image_id"]))
+    ok = np.fromiter(
+        (
+            role in roles.get(i, ()) and "test" not in roles[i] and "val" not in roles[i]
+            for i in gt["image_id"]
+        ),
+        bool,
+        len(gt["image_id"]),
+    )
     cls = np.isin(gt["label"], task_classes(task))
     m = ok & cls & (gt["difficult"] == 0)
     return gt["feat"][m], gt["label"][m]

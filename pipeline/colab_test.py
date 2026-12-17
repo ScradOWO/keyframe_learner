@@ -1,6 +1,7 @@
 """Build a self-contained Colab notebook or import its completed batches locally.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import argparse
 import base64
 import fcntl
@@ -18,7 +19,7 @@ TARGET = ROOT / "ore_full_test"
 QUEUE = TARGET / "cache/q0_test"
 OUT = ROOT.parent / "results/colab"
 
-SETUP = '''# Check the GPU and install only inside the Colab project.
+SETUP = """# Check the GPU and install only inside the Colab project.
 import os, sys, subprocess, json, base64, gzip
 from pathlib import Path
 import torch
@@ -40,9 +41,9 @@ if not Path(py).exists():
     subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", "--without-pip", "env"], check=True)
 subprocess.run([py, "-m", "pip", "install", "-q", "transformers==5.23.0", "pycocotools==2.0.11",
                 "pillow==13.0.0", "tqdm"], check=True)
-print("Environment ready")'''
+print("Environment ready")"""
 
-RUN = '''# Keep this tab open. Allow multiple downloads when prompted.
+RUN = """# Keep this tab open. Allow multiple downloads when prompted.
 from google.colab import files
 from tqdm.auto import tqdm
 total = len(json.loads(Path("jobs.json").read_text()))
@@ -65,7 +66,7 @@ with tqdm(total=total, desc="SAM + DINOv2", unit="img") as progress, subprocess.
             worker.terminate()
         raise
 print("Done. Check the Downloads list against the ZIPs in the Colab output folder.")
-print(*sorted(p.name for p in Path("output").glob("*.zip")), sep="\\n")'''
+print(*sorted(p.name for p in Path("output").glob("*.zip")), sep="\\n")"""
 
 
 def notebook(jobs):
@@ -75,7 +76,7 @@ def notebook(jobs):
     for file in ("common.py", "extract.py", "colab_worker.py"):
         stage += f"Path({file!r}).write_text({Path(__file__).with_name(file).read_text()!r})\n"
     stage += f"Path('jobs.json').write_bytes(gzip.decompress(base64.b64decode({payload!r})))\n"
-    stage += f"print('Ready for {len(jobs):,} images in {(len(jobs)+249)//250} ZIPs')"
+    stage += f"print('Ready for {len(jobs):,} images in {(len(jobs) + 249) // 250} ZIPs')"
     intro = f"""# Keyframe detection · T4 extraction
 Atharva Keskar, Romit Basak, Darshan Kedari · CS 7170 Advanced Perception · 13 December 2026
 
@@ -90,8 +91,12 @@ Training and evaluation stay on your laptop."""
     for source in (SETUP, stage, RUN):
         compile(source, "<colab>", "exec")
         cells.append(dict(cell_type="code", metadata={}, source=source, execution_count=None, outputs=[]))
-    return dict(nbformat=4, nbformat_minor=0, cells=cells,
-                metadata=dict(accelerator="GPU", kernelspec=dict(name="python3", display_name="Python 3")))
+    return dict(
+        nbformat=4,
+        nbformat_minor=0,
+        cells=cells,
+        metadata=dict(accelerator="GPU", kernelspec=dict(name="python3", display_name="Python 3")),
+    )
 
 
 def install(z, base, rec):
@@ -106,20 +111,30 @@ def install(z, base, rec):
     masks = json.loads(blobs[".rle.jsonl"])
     rows = [line.split("\t") for line in blobs[".rows.tsv"].decode().splitlines()]
     x = np.frombuffer(blobs[".feat.f16"], dtype="<f2").reshape(-1, 768)
-    if (meta["ids"] != [rec["id"]] or meta["rows"] != len(rows) or len(x) != len(rows)
-            or not np.isfinite(x).all() or any(masks[k] != rec[k] for k in ("id", "h", "w"))
-            or len(rows) != len(masks["rle"]) + len(rec["gt"])):
+    if (
+        meta["ids"] != [rec["id"]]
+        or meta["rows"] != len(rows)
+        or len(x) != len(rows)
+        or not np.isfinite(x).all()
+        or any(masks[k] != rec[k] for k in ("id", "h", "w"))
+        or len(rows) != len(masks["rle"]) + len(rec["gt"])
+    ):
         raise ValueError(f"Invalid cache entry {base.name}")
     for j, r in enumerate(rows):
         if len(r) != 11 or r[0] != rec["id"]:
             raise ValueError(f"Bad row for {base.name}")
         if j < len(masks["rle"]):
-            if r[1:4] != ["P", "-1", "0"] or int(r[10]) != j or not np.isfinite(np.array(r[4:10], float)).all():
+            if (
+                r[1:4] != ["P", "-1", "0"]
+                or int(r[10]) != j
+                or not np.isfinite(np.array(r[4:10], float)).all()
+            ):
                 raise ValueError(f"Bad proposal for {base.name}")
         else:
-            gt = rec["gt"][j-len(masks["rle"])]
-            if (r[1:4] != ["G", str(gt["cls"]), str(gt["difficult"])]
-                    or not np.allclose(np.array(r[4:8], float), gt["box"], rtol=0, atol=.00501)):
+            gt = rec["gt"][j - len(masks["rle"])]
+            if r[1:4] != ["G", str(gt["cls"]), str(gt["difficult"])] or not np.allclose(
+                np.array(r[4:8], float), gt["box"], rtol=0, atol=0.00501
+            ):
                 raise ValueError(f"Bad ground truth for {base.name}")
     if completed(base, rec["id"]):
         return False
@@ -149,7 +164,7 @@ def merge(pending, folder=OUT):
             for key in keys:
                 if key in remaining:
                     added += install(z, *remaining.pop(key))
-            print(f"{path.name}: imported {added}, skipped {len(keys)-added}")
+            print(f"{path.name}: imported {added}, skipped {len(keys) - added}")
     print(f"{len(remaining):,} test images remaining.")
 
 

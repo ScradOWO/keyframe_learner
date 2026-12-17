@@ -1,6 +1,7 @@
 """Offline checks for the submitted results and inference checkpoints.
 Atharva Keskar, Romit Basak, Darshan Kedari · 2026-12-14 · CS 7170 Advanced Perception
 """
+
 import csv
 import json
 import statistics
@@ -28,7 +29,7 @@ class Submission(unittest.TestCase):
     def test_coverage_and_budgets(self):
         """Check the ORE list, run inventory, training coverage and matched replay caps."""
         ids = (ROOT / "eval/splits/ore_m_owodb/all_task_test.txt").read_text().split()
-        coverage, = read(TABLES / "coverage.csv")
+        (coverage,) = read(TABLES / "coverage.csv")
         self.assertEqual(len(ids), int(coverage["evaluated_lines"]))
         self.assertEqual(len(set(ids)), int(coverage["evaluated_unique"]))
         rows = read(TABLES / "all_full_runs.csv")
@@ -39,9 +40,9 @@ class Submission(unittest.TestCase):
         caps, used = {}, {}
         for r in rows:
             t = int(r["task"])
-            self.assertEqual(int(r["learn_boxes"]), [37594, 109847, 109291, 132689][t-1])
+            self.assertEqual(int(r["learn_boxes"]), [37594, 109847, 109291, 132689][t - 1])
             self.assertEqual(int(r["eval_images"]), int(coverage["evaluated_unique"]))
-            if r["run"] in study and float(r["obj_alpha"]) == .5:
+            if r["run"] in study and float(r["obj_alpha"]) == 0.5:
                 self.assertEqual(int(r["proposals"]), 763155)
                 key = int(r["seed"]), t
                 if "_ref_" in r["run"]:
@@ -71,26 +72,37 @@ class Submission(unittest.TestCase):
             for t in range(1, 5):
                 tasks = [scores[source, method, t] for source in sources]
                 for task in tasks:
-                    self.assertEqual(set(task), set(CLASSES[:20*t]))
+                    self.assertEqual(set(task), set(CLASSES[: 20 * t]))
                 mean_ap = statistics.mean(statistics.mean(v.values()) for v in tasks)
                 self.assertAlmostEqual(mean_ap, float(row[f"T{t}_mAP50"]), places=5)
-                subset = [r for r in raw if r["run"] in sources and r["method"] == method
-                          and int(r["task"]) == t and r["obj_alpha"] == "0.5"]
+                subset = [
+                    r
+                    for r in raw
+                    if r["run"] in sources
+                    and r["method"] == method
+                    and int(r["task"]) == t
+                    and r["obj_alpha"] == "0.5"
+                ]
                 self.assertEqual(len(subset), len(sources))
                 for field in ["total_bytes"] + (["u_recall", "a_ose", "wi"] if t < 4 else []):
-                    self.assertAlmostEqual(statistics.mean(float(r[field]) for r in subset),
-                                           float(row[f"T{t}_{field}"]))
+                    self.assertAlmostEqual(
+                        statistics.mean(float(r[field]) for r in subset), float(row[f"T{t}_{field}"])
+                    )
                 if t == 4:
                     retained = statistics.mean(v[c] for v in tasks for c in VOC_CLASSES)
-                    self.assertAlmostEqual(float(row["T1_mAP50"]) - retained, float(row["T1_AP_loss"]), places=5)
+                    self.assertAlmostEqual(
+                        float(row["T1_mAP50"]) - retained, float(row["T1_AP_loss"]), places=5
+                    )
 
     def test_demo_states(self):
         """Check the released KFM2 headers against the seed-zero run and its file sizes."""
-        metrics = [r for r in read(DEMO / "metrics.csv") if float(r["obj_alpha"]) == .5]
+        metrics = [r for r in read(DEMO / "metrics.csv") if float(r["obj_alpha"]) == 0.5]
         self.assertEqual([int(r["task"]) for r in metrics], [1, 2, 3, 4])
         for row in metrics:
             state = DEMO / "kf/main" / f"state{row['task']}.kfm"
             with state.open("rb") as f:
                 self.assertEqual(struct.unpack("<4sIII", f.read(16)), (b"KFM2", 2, 256, 16))
-            self.assertEqual(state.stat().st_size + (DEMO / "kf/object_space.npz").stat().st_size,
-                             int(row["checkpoint_bytes"]))
+            self.assertEqual(
+                state.stat().st_size + (DEMO / "kf/object_space.npz").stat().st_size,
+                int(row["checkpoint_bytes"]),
+            )

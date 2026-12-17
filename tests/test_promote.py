@@ -1,5 +1,6 @@
 """Tests for the unknown -> labeled promotion copy.
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception."""
+
 import json
 import os
 import sys
@@ -21,10 +22,15 @@ class Clustering(unittest.TestCase):
     def test_kmeans_separates_blobs(self):
         """Verify k-means separates the synthetic groups."""
         rng = np.random.default_rng(0)
-        X = np.concatenate([c + 0.05 * rng.standard_normal((40, 6)) for c in (np.eye(6)[0] * 5, np.eye(6)[1] * 5, np.eye(6)[2] * 5)])
+        X = np.concatenate(
+            [
+                c + 0.05 * rng.standard_normal((40, 6))
+                for c in (np.eye(6)[0] * 5, np.eye(6)[1] * 5, np.eye(6)[2] * 5)
+            ]
+        )
         a = PF.kmeans(X, 3, seed=1)
         for i in range(3):
-            self.assertEqual(len(set(a[i * 40:(i + 1) * 40].tolist())), 1)
+            self.assertEqual(len(set(a[i * 40 : (i + 1) * 40].tolist())), 1)
         self.assertEqual(len(set(a.tolist())), 3)
 
     def test_purity_and_nmi(self):
@@ -39,7 +45,9 @@ class Clustering(unittest.TestCase):
         """Check teacher names the majority of what it sees."""
         rng = np.random.default_rng(0)
         self.assertEqual(PF.name_cluster(np.array([3, 3, 3, 7]), 0, rng), 3)
-        self.assertEqual(PF.name_cluster(np.array([3, 3, 3, 7]), 100, rng), 3)  # budget above the size = all members
+        self.assertEqual(
+            PF.name_cluster(np.array([3, 3, 3, 7]), 100, rng), 3
+        )  # budget above the size = all members
         self.assertEqual(PF.name_cluster(np.array([4]), 1, rng), 4)
 
 
@@ -69,10 +77,12 @@ class PromotedCopy(unittest.TestCase):
         s = PF.promote(self.src, self.dst, tasks=(2,), k=5, budget=0, seed=1)
         old, new = labels(self.src, "train_gt"), labels(self.dst, "train_gt")
         task1 = old < 20
-        np.testing.assert_array_equal(new[task1], old[task1])         # task 1 stays ground truth
-        np.testing.assert_array_equal(new[old >= 40], old[old >= 40])  # so do the tasks that were not promoted
+        np.testing.assert_array_equal(new[task1], old[task1])  # task 1 stays ground truth
+        np.testing.assert_array_equal(
+            new[old >= 40], old[old >= 40]
+        )  # so do the tasks that were not promoted
         t2 = (old >= 20) & (old < 40)
-        self.assertTrue(((new[t2] >= 20) & (new[t2] < 40)).all())      # names stay inside the task
+        self.assertTrue(((new[t2] >= 20) & (new[t2] < 40)).all())  # names stay inside the task
         self.assertLess(s["label_accuracy"], 1.0)
         self.assertLess(s["per_task"][0]["purity"], 1.0)
         self.assertLessEqual(s["per_task"][0]["classes_recovered"], 5)
@@ -93,7 +103,7 @@ class PromotedCopy(unittest.TestCase):
         ids = NF.fields(NF.read_split(self.src, "train_gt")[1])[0]
         cal = np.array([int(i) % 10 == 1 for i in ids])
         np.testing.assert_array_equal(g_new[cal], labels(self.src, "train_gt")[cal])
-        np.testing.assert_array_equal(p_new[~cal], g_new[~cal])        # positive i was cut from object i
+        np.testing.assert_array_equal(p_new[~cal], g_new[~cal])  # positive i was cut from object i
         self.assertTrue(os.path.islink(os.path.join(self.dst, "test_gt.f32")))
         self.assertFalse(os.path.exists(os.path.join(self.dst, "memory_inc1.bin")))
         with open(os.path.join(self.dst, "promotion.json")) as f:
@@ -111,6 +121,7 @@ class PromoteSummary(unittest.TestCase):
     def test_only_observed_classes_compete(self):
         """An unnamed class has no mean, and a later class is still ineligible."""
         from coco_scores import observed_classes
+
         labels = np.array([3, 5, 5, 42, 80])
         self.assertEqual(observed_classes(labels, [3, 4, 5, 80]), [3, 5, 80])
 
@@ -122,8 +133,17 @@ class PromoteSummary(unittest.TestCase):
 
         def table(scale):
             """Format the fixture as a local comparison table."""
-            return "\n".join(["header", table_line("keyframe memory", 5.0, [80, 78, 76, 74 * scale], [80, 70, 65, 60 * scale], 55, 90),
-                              table_line("NCM (class means)", 0.1, [70, 60, 55, 50 * scale], [70, 60, 55, 50 * scale], 45, 80)])
+            return "\n".join(
+                [
+                    "header",
+                    table_line(
+                        "keyframe memory", 5.0, [80, 78, 76, 74 * scale], [80, 70, 65, 60 * scale], 55, 90
+                    ),
+                    table_line(
+                        "NCM (class means)", 0.1, [70, 60, 55, 50 * scale], [70, 60, 55, 50 * scale], 45, 80
+                    ),
+                ]
+            )
 
         with tempfile.TemporaryDirectory() as d:
             for name, scale in (("clean_s0", 1.0), ("promote_k20_b5_s0", 0.9), ("promote_k20_b5_s1", 0.8)):
@@ -133,16 +153,23 @@ class PromoteSummary(unittest.TestCase):
                 run = os.path.join(d, "feats", f"promote_k20_b5_s{seed}")
                 os.makedirs(run)
                 with open(os.path.join(run, "promotion.json"), "w") as f:
-                    json.dump({"label_accuracy": acc, "gt_dropped": 0, "per_task": [{"purity": 0.9, "classes_recovered": 18, "classes": 20}]}, f)
+                    json.dump(
+                        {
+                            "label_accuracy": acc,
+                            "gt_dropped": 0,
+                            "per_task": [{"purity": 0.9, "classes_recovered": 18, "classes": 20}],
+                        },
+                        f,
+                    )
             data, teacher, files = SP.collect(d)
             md = SP.tables(data, teacher, files)
             self.assertIn("ground truth", md)
             self.assertIn("k=20, budget 5", md)
-            self.assertIn("85.0 ± 7.1 (n=2)%", md)           # teacher accuracy: 90 and 80
+            self.assertIn("85.0 ± 7.1 (n=2)%", md)  # teacher accuracy: 90 and 80
             self.assertIn("90.0 ± 0.0 (n=2)%", md)  # purity across both seeds
             self.assertIn("18.0 of 20", md)
-            self.assertIn("62.9 ± 5.2 (n=2)", md)            # task-1 accuracy after T4 under promotion: 66.6 and 59.2
-            self.assertIn("74.0 (n=1)", md)                  # ground truth
+            self.assertIn("62.9 ± 5.2 (n=2)", md)  # task-1 accuracy after T4 under promotion: 66.6 and 59.2
+            self.assertIn("74.0 (n=1)", md)  # ground truth
 
 
 if __name__ == "__main__":

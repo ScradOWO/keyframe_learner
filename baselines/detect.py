@@ -17,6 +17,7 @@ Rule shared by all methods (proposals and features are shared too, so the method
 Open questions for the team (see docs/eval_protocol.md): how background proposals are handled, and how tau is chosen.
 This module is the baseline default, not a decision.
 """
+
 import numpy as np
 
 UNKNOWN = 80
@@ -116,6 +117,8 @@ def make_detections_nv(image_ids, boxes, cls, nv, scale, nms_iou=0.5, obj=None, 
         for lab in np.unique(labels[idx]):
             j = idx[labels[idx] == lab]
             keep = j[nms(boxes[j], conf[j], nms_iou)] if nms_iou < 1 else j
-            kb.append(boxes[keep]); kc.append(conf[keep]); kl.append(np.full(len(keep), lab))
+            kb.append(boxes[keep])
+            kc.append(conf[keep])
+            kl.append(np.full(len(keep), lab))
         dets[iid] = (np.concatenate(kb), np.concatenate(kc), np.concatenate(kl))
     return dets

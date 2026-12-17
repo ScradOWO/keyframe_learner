@@ -10,6 +10,7 @@ OUT_DIR is the output folder of scripts/promote_local_sweep.sh: clean_s0.txt and
 tables of cil_baselines.py), and feats/<run>/promotion.json (what the simulated teacher got right). Tasks 2-4 of a promoted
 run are learned from cluster names; the clean run uses ground truth. Mean +- sample sd over seeds.
 """
+
 import argparse
 import glob
 import json
@@ -47,7 +48,11 @@ def collect(out_dir):
         (data, teacher, files). data: {key: {method: {column: [value per seed]}}}; teacher: {key: [promotion.json per seed]};
         files: {key: [file names used]}; key is ("clean", 0) or (k, budget).
     """
-    data, teacher, files = defaultdict(lambda: defaultdict(lambda: defaultdict(list))), defaultdict(list), defaultdict(list)
+    data, teacher, files = (
+        defaultdict(lambda: defaultdict(lambda: defaultdict(list))),
+        defaultdict(list),
+        defaultdict(list),
+    )
     for path in sorted(glob.glob(os.path.join(out_dir, "*.txt"))):
         m = FILE.match(os.path.basename(path))
         if not m:
@@ -82,9 +87,12 @@ def tables(data, teacher, files):
     cols = [("clean", 0)] + keys
     parts = []
     if teacher:
-        parts += ["## What the simulated teacher got right", "",
-                  "| clusters / budget | boxes named right | purity (mean over tasks) | classes recovered (mean per task) | boxes left unlabeled |",
-                  "|---|---|---|---|---|"]
+        parts += [
+            "## What the simulated teacher got right",
+            "",
+            "| clusters / budget | boxes named right | purity (mean over tasks) | classes recovered (mean per task) | boxes left unlabeled |",
+            "|---|---|---|---|---|",
+        ]
         for k in keys:
             runs = teacher.get(k, [])
             if not runs:
@@ -99,9 +107,11 @@ def tables(data, teacher, files):
                 values = [t["purity"] for t in run["per_task"] if "purity" in t]
                 if values:
                     purity.append(100 * sum(values) / len(values))
-            parts.append(f"| {label(k)} | {mean_sd([100 * a for a in acc])}% | {mean_sd(purity)}% | "
-                         f"{sum(t['classes_recovered'] for t in tasks) / len(tasks):.1f} of {tasks[0]['classes']} | "
-                         f"{mean_sd([float(r['gt_dropped']) for r in runs])} |")
+            parts.append(
+                f"| {label(k)} | {mean_sd([100 * a for a in acc])}% | {mean_sd(purity)}% | "
+                f"{sum(t['classes_recovered'] for t in tasks) / len(tasks):.1f} of {tasks[0]['classes']} | "
+                f"{mean_sd([float(r['gt_dropped']) for r in runs])} |"
+            )
         parts.append("")
     for col, title in TABLES:
         if col not in KEEP:
@@ -113,8 +123,15 @@ def tables(data, teacher, files):
                 rows.append("| " + " | ".join([m] + cells) + " |")
         if rows:
             header = ["method"] + [label(k) for k in cols]
-            parts += [f"## {title}", "", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)] + rows + [""]
-    parts += ["Files used:", ""] + [f"- {label(k)}: " + ", ".join(v) for k, v in sorted(files.items(), key=lambda kv: (kv[0] != ("clean", 0), str(kv[0])))]
+            parts += (
+                [f"## {title}", "", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+                + rows
+                + [""]
+            )
+    parts += ["Files used:", ""] + [
+        f"- {label(k)}: " + ", ".join(v)
+        for k, v in sorted(files.items(), key=lambda kv: (kv[0] != ("clean", 0), str(kv[0])))
+    ]
     return "\n".join(parts)
 
 
@@ -134,7 +151,11 @@ def main():
     data, teacher, files = collect(a.out_dir)
     if not data:
         raise SystemExit(f"no clean_s*.txt / promote_k*_b*_s*.txt tables in {a.out_dir}")
-    text = "# Unknown -> labeled: cluster-named labels against ground truth\n\n" + tables(data, teacher, files) + "\n"
+    text = (
+        "# Unknown -> labeled: cluster-named labels against ground truth\n\n"
+        + tables(data, teacher, files)
+        + "\n"
+    )
     print(text)
     if a.out:
         with open(a.out, "w") as f:

@@ -12,6 +12,7 @@ class on its own (only that class's boxes from task-2 training images). One CSV 
 time, the bytes before and after, and the number of boxes learned. The linear heads use the learning rate and weight decay
 that the baseline run chose on calibration. No test or calibration images are read.
 """
+
 import argparse
 import copy
 import csv
@@ -48,7 +49,9 @@ def memory_add(kf, state1, X, c, workdir):
     task = os.path.join(workdir, f"add{c}.tsk")
     KF.write_task(task, KF.project(X, kf.space)[:, :-1], np.full(len(X), c), [c])
     t0 = time.time()
-    kf.info = json.loads(kf._run(["step", "--state", state1, "--task", task, "--out", os.path.join(workdir, f"add{c}.kfm")]))
+    kf.info = json.loads(
+        kf._run(["step", "--state", state1, "--task", task, "--out", os.path.join(workdir, f"add{c}.kfm")])
+    )
     sec = time.time() - t0
     return sec, before, B.count_bytes(kf.parts())
 
@@ -56,18 +59,25 @@ def memory_add(kf, state1, X, c, workdir):
 def main():
     """Measure independent class additions from the same task 1 state."""
     ap = argparse.ArgumentParser()
-    ap.add_argument("--kf-run", required=True, help="run folder with kf/main/state1.kfm and kf/object_space.npz")
-    ap.add_argument("--base-run", required=True, help="baseline run, for the linear heads' calibration-chosen lr and wd")
+    ap.add_argument(
+        "--kf-run", required=True, help="run folder with kf/main/state1.kfm and kf/object_space.npz"
+    )
+    ap.add_argument(
+        "--base-run", required=True, help="baseline run, for the linear heads' calibration-chosen lr and wd"
+    )
     ap.add_argument("--methods", default="keyframe,ncm,slda,knn,linear_ft,linear_replay,linear_joint")
     ap.add_argument("--replay-mb", type=float, default=5.0)
     ap.add_argument("--epochs", type=int, default=30)
     output = ap.add_mutually_exclusive_group(required=True)
     output.add_argument("--out")
-    output.add_argument("--local-study", action="store_true", help="log a seed-zero run using the reference T1 budget")
+    output.add_argument(
+        "--local-study", action="store_true", help="log a seed-zero run using the reference T1 budget"
+    )
     a = ap.parse_args()
     if a.local_study:
         import runlog
         from run_baselines import replay_limits
+
         for path in (a.kf_run, a.base_run):
             with open(os.path.join(path, "config.json")) as f:
                 if json.load(f)["seed"] != 0:
@@ -95,11 +105,16 @@ def main():
             base = KF.KeyframeMemory(space, workdir)
             state1 = os.path.join(a.kf_run, "kf", "main", "state1.kfm")
         else:
-            base = {"ncm": lambda: M.NCM(), "slda": lambda: M.SLDA(), "knn": lambda: M.OneNN(),
-                    "linear_ft": lambda: M.LinearHead("ft", lr=lr, wd=wd, epochs=a.epochs),
-                    "linear_replay": lambda: M.LinearHead("replay", budget_bytes=a.replay_mb * 10**6, lr=lr, wd=wd,
-                                                          epochs=a.epochs),
-                    "linear_joint": lambda: M.LinearHead("joint", lr=lr, wd=wd, epochs=a.epochs)}[name]()
+            base = {
+                "ncm": lambda: M.NCM(),
+                "slda": lambda: M.SLDA(),
+                "knn": lambda: M.OneNN(),
+                "linear_ft": lambda: M.LinearHead("ft", lr=lr, wd=wd, epochs=a.epochs),
+                "linear_replay": lambda: M.LinearHead(
+                    "replay", budget_bytes=a.replay_mb * 10**6, lr=lr, wd=wd, epochs=a.epochs
+                ),
+                "linear_joint": lambda: M.LinearHead("joint", lr=lr, wd=wd, epochs=a.epochs),
+            }[name]()
             base.learn(0, X1, y1)
 
         # section: each task-2 class on its own, always from the task-1 state
@@ -114,8 +129,17 @@ def main():
                 m.learn(1, Xc, np.full(len(Xc), c))
                 sec = time.time() - t0
                 after = B.count_bytes(m.parts())
-            rows.append({"method": base.name, "class": c, "boxes": len(Xc), "seconds": round(sec, 4),
-                         "bytes_before": before, "bytes_after": after, "bytes_added": after - before})
+            rows.append(
+                {
+                    "method": base.name,
+                    "class": c,
+                    "boxes": len(Xc),
+                    "seconds": round(sec, 4),
+                    "bytes_before": before,
+                    "bytes_after": after,
+                    "bytes_added": after - before,
+                }
+            )
             print(json.dumps(rows[-1]), flush=True)
         if name == "keyframe":
             shutil.rmtree(workdir, ignore_errors=True)

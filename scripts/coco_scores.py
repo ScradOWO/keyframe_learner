@@ -1,5 +1,7 @@
 """Atharva Keskar, Romit Basak, Darshan Kedari · 2026-12-15 · CS 7170 Advanced Perception
-COCO scoring subset of coco_detect.py at f348956 for the local crop studies."""
+Load COCO crop features and compute per-class costs in bits from the saved keyframes.
+"""
+
 import hashlib
 import os
 
@@ -27,12 +29,21 @@ def load_memory(path=os.path.join(FEATS, "memory.bin"), device=None, expected_ha
     D, kfs = read_patches(data)
     K = len(kfs)
     R = max(k[5].shape[0] for k in kfs)
-    U = np.zeros((K, R, D), np.float32); L = np.ones((K, R), np.float32)
+    U = np.zeros((K, R, D), np.float32)
+    L = np.ones((K, R), np.float32)
     for i, k in enumerate(kfs):
-        U[i, : len(k[5])] = k[6]; L[i, : len(k[5])] = k[5]
+        U[i, : len(k[5])] = k[6]
+        L[i, : len(k[5])] = k[5]
     t = lambda a: torch.tensor(np.asarray(a, np.float32), device=dev)
-    m = dict(label=np.array([k[0] for k in kfs]), s2=t([k[1] for k in kfs]), logdet=t([k[2] for k in kfs]), prior=t([k[3] for k in kfs]),
-             mu=t(np.stack([k[4] for k in kfs])), U=t(U), lam=t(L))
+    m = dict(
+        label=np.array([k[0] for k in kfs]),
+        s2=t([k[1] for k in kfs]),
+        logdet=t([k[2] for k in kfs]),
+        prior=t([k[3] for k in kfs]),
+        mu=t(np.stack([k[4] for k in kfs])),
+        U=t(U),
+        lam=t(L),
+    )
     m["mu2"] = (m["mu"] ** 2).sum(1)
     m["umu"] = torch.einsum("krd,kd->kr", m["U"], m["mu"])
     m["obj"] = torch.tensor(m["label"] != BG, device=dev)
@@ -51,10 +62,10 @@ def bits(m, X, chunk=2048):
     out = []
     for i in range(0, len(X), chunk):
         x = X[i : i + chunk]
-        res = (x ** 2).sum(1, keepdim=True) - 2 * x @ m["mu"].T + m["mu2"]
+        res = (x**2).sum(1, keepdim=True) - 2 * x @ m["mu"].T + m["mu2"]
         c = torch.einsum("nd,krd->nkr", x, m["U"]) - m["umu"]
-        res = (res - (c ** 2).sum(2)).clamp_min(0)
-        nll = 0.5 * ((c ** 2 / m["lam"]).sum(2) + res / m["s2"] + m["logdet"]) / np.log(2)
+        res = (res - (c**2).sum(2)).clamp_min(0)
+        nll = 0.5 * ((c**2 / m["lam"]).sum(2) + res / m["s2"] + m["logdet"]) / np.log(2)
         out.append(nll + m["prior"])
     return torch.cat(out)
 
@@ -71,14 +82,19 @@ def class_bits(m, X, chunk=2048):
         B = bits(m, X[i : i + chunk])
         per = torch.full((len(B), NC), float("inf"), device=dev)
         per.scatter_reduce_(1, lab[m["obj"]].expand(len(B), -1), B[:, m["obj"]], "amin")
-        L.append(per.cpu()); Bg.append(B[:, ~m["obj"]].min(1).values.cpu())
+        L.append(per.cpu())
+        Bg.append(B[:, ~m["obj"]].min(1).values.cpu())
     return torch.cat(L).numpy(), torch.cat(Bg).numpy()
 
 
 def read(name):
     """Load aligned feature vectors and box labels."""
     fpath = os.path.join(FEATS, name + ".f32")
-    X = np.memmap(fpath, "<f4", "c") if name.endswith("_sam") and os.path.getsize(fpath) else np.fromfile(fpath, "<f4")
+    X = (
+        np.memmap(fpath, "<f4", "c")
+        if name.endswith("_sam") and os.path.getsize(fpath)
+        else np.fromfile(fpath, "<f4")
+    )
     path = os.path.join(FEATS, name + ".tsv")
     cols = 8 if name.endswith("_sam") else 6
     rows = np.loadtxt(path, delimiter="\t", ndmin=2) if os.path.getsize(path) else np.empty((0, cols))
@@ -88,5 +104,5 @@ def read(name):
 
 
 def is_cal(rows):
-    """Calibration split: train images with id % 10 == 1, never learned by the memory (see coco_feats.py)."""
+    """Reserve training images whose numeric ID ends in 1 for calibration."""
     return rows[:, 0].astype(int) % 10 == 1

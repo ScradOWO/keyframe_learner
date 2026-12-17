@@ -18,6 +18,7 @@ overlaps a labelled task-1 box at IoU >= 0.5. Unlabelled objects in those images
 leak option 1 has, mostly for the feature model. The threshold is set on calibration images so that a chosen share of
 seen-class object proposals is kept. Labels of later classes are never read.
 """
+
 import numpy as np
 
 GEOM_NAMES = ["sam_iou", "fill", "log_rel_area", "log_rel_area_sq", "elongation", "contained", "border"]
@@ -52,18 +53,27 @@ def geom_features(P, sizes):
     H = np.array([sizes[i][1] for i in P["image_id"]], np.float64)
     rel = np.log(bw * bh / (W * H))
     edge = 2.0
-    border = ((box[:, 0] <= edge).astype(float) + (box[:, 1] <= edge) + (box[:, 2] >= W - edge) + (box[:, 3] >= H - edge)) / 4
+    border = (
+        (box[:, 0] <= edge).astype(float)
+        + (box[:, 1] <= edge)
+        + (box[:, 2] >= W - edge)
+        + (box[:, 3] >= H - edge)
+    ) / 4
     contained = np.zeros(len(box))
     for _, idx in groups(P["image_id"]):
         b = box[idx]
         a = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
-        x1 = np.maximum(b[:, None, 0], b[None, :, 0]); y1 = np.maximum(b[:, None, 1], b[None, :, 1])
-        x2 = np.minimum(b[:, None, 2], b[None, :, 2]); y2 = np.minimum(b[:, None, 3], b[None, :, 3])
+        x1 = np.maximum(b[:, None, 0], b[None, :, 0])
+        y1 = np.maximum(b[:, None, 1], b[None, :, 1])
+        x2 = np.minimum(b[:, None, 2], b[None, :, 2])
+        y2 = np.minimum(b[:, None, 3], b[None, :, 3])
         inside = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None) / np.maximum(a[:, None], 1e-9)
         inside[~(a[None, :] >= 1.5 * a[:, None])] = 0  # only count boxes at least 1.5x bigger
         contained[idx] = inside.max(1)
     fill = P["area"] / (bw * bh)
-    return np.stack([P["sam_iou"], fill, rel, rel ** 2, np.abs(np.log(bw / bh)), contained, border], 1).astype(np.float32)
+    return np.stack([P["sam_iou"], fill, rel, rel**2, np.abs(np.log(bw / bh)), contained, border], 1).astype(
+        np.float32
+    )
 
 
 def best_overlaps(P, G, n_seen):
@@ -100,7 +110,9 @@ class Logistic:
         self.mu, self.sd = X.mean(0), X.std(0) + 1e-6
         Z = (X - self.mu) / self.sd
         y = np.asarray(y, np.float32)
-        wt = np.where(y > 0, 0.5 / max(y.mean(), 1e-9), 0.5 / max(1 - y.mean(), 1e-9)).astype(np.float32) / len(y)
+        wt = np.where(y > 0, 0.5 / max(y.mean(), 1e-9), 0.5 / max(1 - y.mean(), 1e-9)).astype(
+            np.float32
+        ) / len(y)
         self.w = np.zeros(Z.shape[1], np.float32)
         self.b = 0.0
         for _ in range(self.iters):
@@ -173,7 +185,7 @@ def auc(scores, y):
         j = i
         while j + 1 < len(s) and s[j + 1] == s[i]:
             j += 1
-        ranks[order[i:j + 1]] = (i + j) / 2 + 1
+        ranks[order[i : j + 1]] = (i + j) / 2 + 1
         i = j + 1
     return float((ranks[y].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
 

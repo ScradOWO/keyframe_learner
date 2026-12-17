@@ -1,6 +1,7 @@
 """Pack the Explorer features used by the fixed-alpha, keep-all evaluation.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import hashlib
 import itertools
 import json
@@ -48,8 +49,13 @@ def pack():
             print(queue, count, "shards")
         # Keep the annotations and split metadata needed by the ORE wrapper.
         index = SOURCE / "data/index"
-        for pattern in ("images.jsonl", "index_summary.json", "eval/Annotations/*.xml",
-                        "eval/ImageSets/Main/*.txt", "queues/q*.txt"):
+        for pattern in (
+            "images.jsonl",
+            "index_summary.json",
+            "eval/Annotations/*.xml",
+            "eval/ImageSets/Main/*.txt",
+            "queues/q*.txt",
+        ):
             for path in index.glob(pattern):
                 if path.resolve() != path:
                     raise ValueError(f"Linked file in Explorer index: {path}")

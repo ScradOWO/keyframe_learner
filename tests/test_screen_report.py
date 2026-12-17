@@ -1,5 +1,6 @@
 """Tests for the label-screen report.
 Authors: Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception."""
+
 import os
 import sys
 import tempfile
@@ -62,7 +63,9 @@ class ScreenReport(unittest.TestCase):
         """Create temporary study inputs."""
         self.tmp = tempfile.TemporaryDirectory()
         self.src = build_src(self.tmp.name)
-        NF.write_split(self.src, "train_hneg", np.zeros((0, NF.D)), [])  # the real folders have this split; here it is empty
+        NF.write_split(
+            self.src, "train_hneg", np.zeros((0, NF.D)), []
+        )  # the real folders have this split; here it is empty
         self.dst = os.path.join(self.tmp.name, "dst")
         NF.noisy_copy(self.src, self.dst, 0.2, "uniform", 1)
         self.clean, self.noisy, _ = SR.train_rows(self.src, self.dst)
@@ -98,22 +101,28 @@ class ScreenReport(unittest.TestCase):
         """Check partial screen counts."""
         bad = np.flatnonzero(self.truth)
         good = np.flatnonzero(~self.truth)
-        checked = np.concatenate([bad[: len(bad) // 2], good[:3]])        # half the mislabelled rows, and 3 clean ones
-        flagged = np.concatenate([np.ones(len(bad) // 2, bool), np.ones(1, bool), np.zeros(2, bool)])  # 1 false alarm
-        write_flags(self.dst, checked, self.noisy[checked], self.clean[checked], np.where(flagged, 5.0, -5.0), flagged)
+        checked = np.concatenate(
+            [bad[: len(bad) // 2], good[:3]]
+        )  # half the mislabelled rows, and 3 clean ones
+        flagged = np.concatenate(
+            [np.ones(len(bad) // 2, bool), np.ones(1, bool), np.zeros(2, bool)]
+        )  # 1 false alarm
+        write_flags(
+            self.dst, checked, self.noisy[checked], self.clean[checked], np.where(flagged, 5.0, -5.0), flagged
+        )
         rec = SR.report(self.src, self.dst)["recorded"]
         n = len(bad) // 2
         self.assertEqual(rec["flagged"], n + 1)
         self.assertEqual(rec["true_positives"], n)
         self.assertAlmostEqual(rec["precision"], n / (n + 1))
-        self.assertAlmostEqual(rec["recall_checked"], 1.0)             # every checked mislabelled row was caught
-        self.assertAlmostEqual(rec["recall_all"], n / len(bad))        # but half of them were never checked
+        self.assertAlmostEqual(rec["recall_checked"], 1.0)  # every checked mislabelled row was caught
+        self.assertAlmostEqual(rec["recall_all"], n / len(bad))  # but half of them were never checked
 
     def test_own_outlier_column_gives_a_grid_that_removes_false_alarms(self):
         """Check own outlier column gives a grid that removes false alarms."""
         rows = np.arange(len(self.clean))
-        saved = np.full(len(rows), 5.0)                     # the margin alone flags every row
-        z = np.where(self.truth, 4.0, -1.0)                 # but only the mislabelled ones are outliers for their label
+        saved = np.full(len(rows), 5.0)  # the margin alone flags every row
+        z = np.where(self.truth, 4.0, -1.0)  # but only the mislabelled ones are outliers for their label
         write_flags_z(self.dst, rows, self.noisy, self.clean, saved, z, np.ones(len(rows), bool))
         r = SR.report(self.src, self.dst)
         self.assertLess(r["recorded"]["precision"], 1.0)
@@ -127,12 +136,12 @@ class ScreenReport(unittest.TestCase):
         """Check sweep trades precision for recall."""
         rng = np.random.default_rng(0)
         rows = np.arange(len(self.clean))
-        saved = np.where(self.truth, 5.0, -5.0) + rng.normal(0, 4, len(rows))   # noisy but informative
+        saved = np.where(self.truth, 5.0, -5.0) + rng.normal(0, 4, len(rows))  # noisy but informative
         write_flags(self.dst, rows, self.noisy, self.clean, saved, saved > 0)
         sweep = SR.report(self.src, self.dst)["sweep"]
         self.assertGreater(len(sweep), 3)
         flagged = [s["flagged"] for s in sweep]
-        self.assertEqual(flagged, sorted(flagged, reverse=True))        # a higher margin never flags more rows
+        self.assertEqual(flagged, sorted(flagged, reverse=True))  # a higher margin never flags more rows
         precisions = [s["precision"] for s in sweep if s["precision"] is not None]
         self.assertGreater(precisions[-1], precisions[0])
 
@@ -151,7 +160,9 @@ class ScreenReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             SR.train_rows(self.src, gone)
         rows = np.arange(len(self.clean))
-        write_flags(self.dst, rows, self.clean, self.clean, np.zeros(len(rows)), np.zeros(len(rows), bool))  # claimed != noisy
+        write_flags(
+            self.dst, rows, self.clean, self.clean, np.zeros(len(rows)), np.zeros(len(rows), bool)
+        )  # claimed != noisy
         with self.assertRaises(ValueError):
             SR.report(self.src, self.dst)
 

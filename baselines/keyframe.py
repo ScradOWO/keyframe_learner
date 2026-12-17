@@ -15,6 +15,7 @@ moves data in and out:
 
 File formats: docs/cache_format.md. Design and the description-length rule: docs/memory.md.
 """
+
 import json
 import os
 import subprocess
@@ -40,8 +41,14 @@ def binary():
 
 def space_rows(P, roles):
     """Mask of proposal rows the object space may be fitted on: task-1 training images outside the test and calibration lists."""
-    return np.fromiter((("t1_train" in roles.get(i, ())) and "test" not in roles[i] and "val" not in roles[i]
-                        for i in P["image_id"]), bool, len(P["image_id"]))
+    return np.fromiter(
+        (
+            ("t1_train" in roles.get(i, ())) and "test" not in roles[i] and "val" not in roles[i]
+            for i in P["image_id"]
+        ),
+        bool,
+        len(P["image_id"]),
+    )
 
 
 def fit_object_space(X, k, max_rows=200000, seed=0):
@@ -52,8 +59,15 @@ def fit_object_space(X, k, max_rows=200000, seed=0):
     if k >= X.shape[1]:
         # no projection: the rows stay as they are (centred), nothing is dropped and no basis is stored
         d = X.shape[1]
-        return {"mean": X.mean(0), "basis": np.eye(d, dtype=np.float32), "k": d, "d_off": 0, "s2_off": 1e-6,
-                "fit_rows": len(X), "identity": True}
+        return {
+            "mean": X.mean(0),
+            "basis": np.eye(d, dtype=np.float32),
+            "k": d,
+            "d_off": 0,
+            "s2_off": 1e-6,
+            "fit_rows": len(X),
+            "identity": True,
+        }
     if len(X) > max_rows:
         X = X[np.sort(rng.choice(len(X), max_rows, replace=False))]
     mean = X.mean(0)
@@ -62,14 +76,25 @@ def fit_object_space(X, k, max_rows=200000, seed=0):
     basis = evecs[:, ::-1][:, :k].astype(np.float32)  # largest eigenvalues first
     d = X.shape[1]
     dropped = float(evals[::-1][k:].sum())
-    return {"mean": mean, "basis": basis, "k": k, "d_off": d - k, "s2_off": max(dropped / max(d - k, 1), 1e-6),
-            "fit_rows": len(X)}
+    return {
+        "mean": mean,
+        "basis": basis,
+        "k": k,
+        "d_off": d - k,
+        "s2_off": max(dropped / max(d - k, 1), 1e-6),
+        "fit_rows": len(X),
+    }
 
 
 def save_space(path, space):
     """Omit the redundant identity matrix for a full-dimensional model."""
-    np.savez(path, mean=space["mean"], s2_off=space["s2_off"], d_off=space["d_off"],
-             **({} if space.get("identity") else {"basis": space["basis"]}))
+    np.savez(
+        path,
+        mean=space["mean"],
+        s2_off=space["s2_off"],
+        d_off=space["d_off"],
+        **({} if space.get("identity") else {"basis": space["basis"]}),
+    )
 
 
 def load_space(path):
@@ -80,8 +105,14 @@ def load_space(path):
         dropped = int(sp["d_off"])
         if basis.shape != (mean.size, mean.size - dropped):
             raise ValueError("invalid PCA dimensions")
-        return dict(mean=mean, basis=basis, k=basis.shape[1], s2_off=float(sp["s2_off"]), d_off=dropped,
-                    identity=dropped == 0 and np.array_equal(basis, np.eye(mean.size)))
+        return dict(
+            mean=mean,
+            basis=basis,
+            k=basis.shape[1],
+            s2_off=float(sp["s2_off"]),
+            d_off=dropped,
+            identity=dropped == 0 and np.array_equal(basis, np.eye(mean.size)),
+        )
 
 
 def project(X, space):
@@ -165,8 +196,22 @@ def write_queries(path, Q):
 class KeyframeMemory(M.Learner):
     """The Rust keyframe memory. One instance holds one memory, learned task by task; its states stay in `workdir`."""
 
-    def __init__(self, space, workdir, r=16, growth="dl", q=16.0, z=3.0, shrink=300.0, pool=40, seed=0, threads=None,
-                 null=False, bias=False, bias_per_class=200):
+    def __init__(
+        self,
+        space,
+        workdir,
+        r=16,
+        growth="dl",
+        q=16.0,
+        z=3.0,
+        shrink=300.0,
+        pool=40,
+        seed=0,
+        threads=None,
+        null=False,
+        bias=False,
+        bias_per_class=200,
+    ):
         """null: also keep a class-agnostic "any object" memory (one keyframe per task, growth one) for the null-model
         threshold rule. It is learned from the same boxes with their labels dropped.
 
@@ -176,7 +221,15 @@ class KeyframeMemory(M.Learner):
         The offsets apply to `scores` and to the S of `scores_ext`, so every threshold rule sees them."""
         super().__init__()
         self.space, self.workdir = space, workdir
-        self.r, self.growth, self.q, self.z, self.shrink, self.pool, self.seed = r, growth, q, z, shrink, pool, seed
+        self.r, self.growth, self.q, self.z, self.shrink, self.pool, self.seed = (
+            r,
+            growth,
+            q,
+            z,
+            shrink,
+            pool,
+            seed,
+        )
         self.threads = threads
         self.name = f"keyframe_K{space['k']}_r{r}_{growth}"
         self.state, self.deltas, self.info, self.steps = None, None, None, []
@@ -208,14 +261,36 @@ class KeyframeMemory(M.Learner):
         ob = self.off_bits(P[:, -1]).astype(np.float64)
         self.off += [len(ob), ob.sum(), (ob * ob).sum()]
         write_task(task_file, P[:, :-1], y, data.task_classes(task))
-        out, deltas = os.path.join(self.workdir, f"state{n + 1}.kfm"), os.path.join(self.workdir, f"deltas{n + 1}.kfd")
+        out, deltas = (
+            os.path.join(self.workdir, f"state{n + 1}.kfm"),
+            os.path.join(self.workdir, f"deltas{n + 1}.kfd"),
+        )
         args = ["step", "--task", task_file, "--out", out, "--deltas-out", deltas]
         if self.state:
             args += ["--state", self.state]
         else:
-            args += ["--k", self.space["k"], "--r", self.r, "--growth", self.growth, "--q", self.q, "--z", self.z,
-                     "--shrink", self.shrink, "--pool", self.pool, "--seed", self.seed + 1,
-                     "--s2-off", self.space["s2_off"], "--d-off", self.space["d_off"]]
+            args += [
+                "--k",
+                self.space["k"],
+                "--r",
+                self.r,
+                "--growth",
+                self.growth,
+                "--q",
+                self.q,
+                "--z",
+                self.z,
+                "--shrink",
+                self.shrink,
+                "--pool",
+                self.pool,
+                "--seed",
+                self.seed + 1,
+                "--s2-off",
+                self.space["s2_off"],
+                "--d-off",
+                self.space["d_off"],
+            ]
         self.info = json.loads(self._run(args))
         os.remove(task_file)  # the features are in the cache already; keep only the memory
         self.state, self.deltas = out, deltas
@@ -229,9 +304,28 @@ class KeyframeMemory(M.Learner):
             if self.null_state:
                 args += ["--state", self.null_state]
             else:
-                args += ["--k", self.space["k"], "--r", self.r, "--growth", "one", "--q", self.q, "--z", self.z,
-                         "--shrink", self.shrink, "--pool", self.pool, "--seed", self.seed + 2,
-                         "--s2-off", self.space["s2_off"], "--d-off", self.space["d_off"]]
+                args += [
+                    "--k",
+                    self.space["k"],
+                    "--r",
+                    self.r,
+                    "--growth",
+                    "one",
+                    "--q",
+                    self.q,
+                    "--z",
+                    self.z,
+                    "--shrink",
+                    self.shrink,
+                    "--pool",
+                    self.pool,
+                    "--seed",
+                    self.seed + 2,
+                    "--s2-off",
+                    self.space["s2_off"],
+                    "--d-off",
+                    self.space["d_off"],
+                ]
             self.null_info = json.loads(self._run(args))
             os.remove(nfile)
             self.null_state = nout
@@ -266,8 +360,12 @@ class KeyframeMemory(M.Learner):
             if self.threads:
                 args += ["--threads", self.threads]
             self._run(args)
-            out = {"S": np.fromfile(o, "<f4").reshape(n, M.N_CLASSES), "Z": np.fromfile(zo, "<f4").reshape(n, M.N_CLASSES),
-                   "off": self.off_bits(P[:, -1]), "N": None}
+            out = {
+                "S": np.fromfile(o, "<f4").reshape(n, M.N_CLASSES),
+                "Z": np.fromfile(zo, "<f4").reshape(n, M.N_CLASSES),
+                "off": self.off_bits(P[:, -1]),
+                "N": None,
+            }
             if self.null_state:
                 self._run(["score", "--state", self.null_state, "--queries", q, "--out", o])
                 out["N"] = np.fromfile(o, "<f4").reshape(n, M.N_CLASSES)[:, 0].copy()
@@ -280,7 +378,6 @@ class KeyframeMemory(M.Learner):
         i = self.null_info or {"keyframes": 0, "directions": 0}
         return B.keyframe_parts(i["keyframes"], self.space["k"], self.r, n_directions=i["directions"])
 
-
     def tune(self, Xval, yval):
         """With bias "cal": refit the offsets on calibration boxes of the seen classes (their labels only)."""
         if self.bias != "cal" or self.state is None:
@@ -291,25 +388,45 @@ class KeyframeMemory(M.Learner):
         new = np.isin(yval, data.task_classes(len(self.steps) - 1))
         every = np.ones(len(yval), bool)
         acc = lambda T, w: float((T.argmax(1)[w] == yval[w]).mean()) if w.any() else float("nan")
-        self.bias_info = {"cal_rows": len(yval), "cal_acc_before": acc(S, every),
-                          "cal_acc_after": acc(S + self.offsets, every), "cal_old_acc_before": acc(S, ~new),
-                          "cal_old_acc_after": acc(S + self.offsets, ~new), "cal_new_acc_before": acc(S, new),
-                          "cal_new_acc_after": acc(S + self.offsets, new),
-                          "offset_range": float(np.ptp(self.offsets[self.seen]))}
+        self.bias_info = {
+            "cal_rows": len(yval),
+            "cal_acc_before": acc(S, every),
+            "cal_acc_after": acc(S + self.offsets, every),
+            "cal_old_acc_before": acc(S, ~new),
+            "cal_old_acc_after": acc(S + self.offsets, ~new),
+            "cal_new_acc_before": acc(S, new),
+            "cal_new_acc_after": acc(S + self.offsets, new),
+            "offset_range": float(np.ptp(self.offsets[self.seen])),
+        }
         np.save(os.path.join(self.workdir, f"offsets{len(self.steps)}.npy"), self.offsets)
 
     def _fit_bias(self, n):
         """Draw pseudo-examples from the saved keyframes, score them, and refit the per-class offsets."""
         f = os.path.join(self.workdir, f"pseudo{n}.tsk")
-        self._run(["sample", "--state", self.state, "--per-class", self.bias_per_class, "--seed", self.seed + 100 + n,
-                   "--out", f])
+        self._run(
+            [
+                "sample",
+                "--state",
+                self.state,
+                "--per-class",
+                self.bias_per_class,
+                "--seed",
+                self.seed + 100 + n,
+                "--out",
+                f,
+            ]
+        )
         y, Z = read_task(f)
         os.remove(f)
         S = self._raw_scores(np.concatenate([Z, np.zeros((len(Z), 1), np.float32)], 1))
         self.offsets = fit_offsets(S, y, self.seen)
         acc = lambda T: float((T.argmax(1) == y).mean())
-        self.bias_info = {"pseudo_rows": len(y), "pseudo_acc_before": acc(S), "pseudo_acc_after": acc(S + self.offsets),
-                          "offset_range": float(np.ptp(self.offsets[self.seen]))}
+        self.bias_info = {
+            "pseudo_rows": len(y),
+            "pseudo_acc_before": acc(S),
+            "pseudo_acc_after": acc(S + self.offsets),
+            "offset_range": float(np.ptp(self.offsets[self.seen])),
+        }
         np.save(os.path.join(self.workdir, f"offsets{n}.npy"), self.offsets)
 
     def scores(self, X):
@@ -343,20 +460,32 @@ class KeyframeMemory(M.Learner):
         if self.bias:
             files.append(os.path.join(self.workdir, f"offsets{len(self.steps)}.npy"))
         state = sum(map(os.path.getsize, files))
-        deltas = sum(os.path.getsize(os.path.join(self.workdir, f"deltas{i+1}.kfd")) for i in range(len(self.steps)))
+        deltas = sum(
+            os.path.getsize(os.path.join(self.workdir, f"deltas{i + 1}.kfd")) for i in range(len(self.steps))
+        )
         return {"checkpoint_bytes": state, "checkpoint_bytes_with_deltas": state + deltas}
 
     def parts(self):
         """What inference needs: keyframes and the object-space basis (deltas dropped), plus the offsets with bias."""
         i = self.info or {"keyframes": 0, "directions": 0}
-        p = B.keyframe_parts(i["keyframes"], self.space["k"], self.r, n_directions=i["directions"],
-                             shared_basis_dim=self._basis_floats())
+        p = B.keyframe_parts(
+            i["keyframes"],
+            self.space["k"],
+            self.r,
+            n_directions=i["directions"],
+            shared_basis_dim=self._basis_floats(),
+        )
         return {"memory": p, "offsets": B.Floats(len(self.seen))} if self.bias else p
 
     def parts_with_deltas(self):
         """The same plus every compressed member's coefficients."""
         i = self.info or {"keyframes": 0, "directions": 0, "delta_floats": 0}
-        p = B.keyframe_parts(i["keyframes"], self.space["k"], self.r, n_directions=i["directions"],
-                             delta_floats=i["delta_floats"], shared_basis_dim=self._basis_floats())
+        p = B.keyframe_parts(
+            i["keyframes"],
+            self.space["k"],
+            self.r,
+            n_directions=i["directions"],
+            delta_floats=i["delta_floats"],
+            shared_basis_dim=self._basis_floats(),
+        )
         return {"memory": p, "offsets": B.Floats(len(self.seen))} if self.bias else p
-

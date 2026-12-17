@@ -1,6 +1,7 @@
 """Extend the local pilot to every ORE test image, keeping training and calibration fixed.
 Atharva Keskar, Romit Basak, Darshan Kedari. 2026-12-13. CS 7170 Advanced Perception.
 """
+
 import json
 import shutil
 from pathlib import Path
@@ -40,7 +41,9 @@ def prepare(root, *, read_only=False):
     cached = [i for marker in original for i in json.loads((q / marker.name).read_text())["ids"]]
     test = set(index.read_ids("all_task_test"))
     missing = missing_test_ids(test, records, cached)
-    print(f"Test coverage: {len(cached):,} from pilot + {len(missing):,} additional = {len(test):,} unique images")
+    print(
+        f"Test coverage: {len(cached):,} from pilot + {len(missing):,} additional = {len(test):,} unique images"
+    )
     print("Preparing annotations and checking saved images ...")
     C.RAW = str(ROOT)
     info, gt = index.load_coco({i for i in missing if C.image_source(i) == "coco"}, splits=("val2017",))
@@ -89,22 +92,33 @@ def completed(base, image_id):
         raise ValueError(f"Unexpected image in {marker}")
     for ext in (".rows.tsv", ".rle.jsonl", ".feat.f16"):
         file = base.with_suffix(ext)
-        if not file.is_file() or (ext == ".feat.f16" and file.stat().st_size != meta["rows"] * C.FEAT_DIM * 2):
+        if not file.is_file() or (
+            ext == ".feat.f16" and file.stat().st_size != meta["rows"] * C.FEAT_DIM * 2
+        ):
             raise ValueError(f"Incomplete saved payload {file}")
     return True
 
 
 def extend(pending, total):
     """Save each new image before advancing the progress bar."""
-    print(f"Additional images already saved: {total-len(pending):,}/{total:,}. Remaining: {len(pending):,}.")
+    print(
+        f"Additional images already saved: {total - len(pending):,}/{total:,}. Remaining: {len(pending):,}."
+    )
     if not pending:
         return
     import torch
+
     print(f"Loading SAM and DINOv2 offline on {torch.cuda.get_device_name(0)} ...")
     gen, dino = extract.load_models("cuda", False)
-    with tqdm(total=total, initial=total-len(pending), desc="SAM + DINOv2", unit="img",
-              bar_format="{l_bar}{bar:14}| {n_fmt}/{total_fmt}  {rate_fmt}  elapsed {elapsed}  ETA {remaining}{postfix}",
-              smoothing=0.05, miniters=1) as bar:
+    with tqdm(
+        total=total,
+        initial=total - len(pending),
+        desc="SAM + DINOv2",
+        unit="img",
+        bar_format="{l_bar}{bar:14}| {n_fmt}/{total_fmt}  {rate_fmt}  elapsed {elapsed}  ETA {remaining}{postfix}",
+        smoothing=0.05,
+        miniters=1,
+    ) as bar:
         for base, rec in pending:
             rows, features, masks, mismatch, _, _ = extract.process_shard([rec], gen, dino, "cuda")
             if mismatch:
