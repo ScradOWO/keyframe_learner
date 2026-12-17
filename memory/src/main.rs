@@ -71,6 +71,7 @@ fn threads(a: &HashMap<String, String>) -> usize {
 fn step(a: &HashMap<String, String>) {
     let t0 = Instant::now();
     let (k, task) = parse_task(&read(need(a, "task"))).unwrap_or_else(|e| die(&e.to_string()));
+    // A resumed run uses the checkpoint's settings. Only a new memory reads the model flags.
     let mut m = match a.get("state") {
         Some(p) => Mem::from_state_bytes(&read(p)).unwrap_or_else(|e| die(&e.to_string())),
         None => {
@@ -94,6 +95,7 @@ fn step(a: &HashMap<String, String>) {
             )
         }
     };
+    // Check the feature dimension before learning and consolidating this task.
     if k != m.cfg.k {
         die(&format!(
             "task rows have {k} numbers, memory expects K = {}",
@@ -103,6 +105,7 @@ fn step(a: &HashMap<String, String>) {
     let before = m.kfs.len();
     m.learn_task(&task).unwrap_or_else(|e| die(&e.to_string()));
     let learn_sec = t0.elapsed().as_secs_f64();
+    // Inference needs the saved state alone. Write reconstruction coefficients separately.
     write(
         need(a, "out"),
         &m.state_bytes().unwrap_or_else(|e| die(&e.to_string())),
@@ -110,6 +113,7 @@ fn step(a: &HashMap<String, String>) {
     if let Some(p) = a.get("deltas-out") {
         write(p, &m.deltas_bytes());
     }
+    // Report the largest change in bits among accepted pool and split candidates.
     let (n_kf, dirs, deltas) = m.sizes();
     let s = &m.stats;
     let worst = m

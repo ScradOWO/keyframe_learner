@@ -32,6 +32,7 @@ def main():
     a = ap.parse_args()
     run_dir = runlog.start_run(a.name, vars(a), 0)
 
+    # Count expected images from each queue and completed images from its shard markers.
     progress, timing = (
         [],
         defaultdict(
@@ -49,6 +50,7 @@ def main():
             with open(os.path.join(qdir, f)) as fh:
                 info = json.load(fh)
             img_done += info["images"]
+            # Keep timing totals separate for each queue, GPU type and host.
             t = timing[(q, info.get("gpu", "?"), info.get("host", "?"))]
             t["shards"] += 1
             t["images"] += info["images"]
@@ -67,6 +69,7 @@ def main():
         )
         print(progress[-1], flush=True)
 
+    # Divide totals by image count so a partial shard carries the right weight.
     rows = [
         {
             "queue": q,

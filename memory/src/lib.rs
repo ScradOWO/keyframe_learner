@@ -728,6 +728,7 @@ impl Mem {
             Some(p) if !p.is_empty() => p,
             _ => return,
         };
+        // Frozen keyframes cannot accept new members, so each task needs its own first fit.
         let open = self.open(label);
         if open.is_empty() {
             let k = fit(
@@ -747,6 +748,7 @@ impl Mem {
             self.stats.first += 1;
             return;
         }
+        // Keep the candidate only if the savings on the pool cover its storage cost.
         if self.cfg.growth == Growth::Dl {
             let cand = fit(
                 label,
@@ -769,6 +771,7 @@ impl Mem {
                 return;
             }
         }
+        // Without a new keyframe, route each pooled example to its best open match.
         for x in pts {
             let j = self
                 .best_open(label, &x)
@@ -852,11 +855,13 @@ impl Mem {
         let k1 = self.cfg.k + 1;
         assert_eq!(rows.len() % k1, 0, "query rows must have K + 1 numbers");
         let n = rows.len() / k1;
+        // The cost of choosing a keyframe within its class is the same for every query.
         let prior: Vec<f32> = self
             .kfs
             .iter()
             .map(|k| -(k.n() as f32 / self.per_label[k.label].max(1) as f32).log2())
             .collect();
+        // Give each worker the same disjoint range of rows in both output arrays.
         let mut out = vec![f32::NEG_INFINITY; n * N_CLASSES];
         let mut zout = vec![f32::NEG_INFINITY; n * N_CLASSES];
         let per = n.div_ceil(threads.max(1)).max(1);
@@ -876,6 +881,7 @@ impl Mem {
                         let row = &rows[(ci * per + i) * k1..(ci * per + i + 1) * k1];
                         let (x, e) = (&row[..k1 - 1], row[k1 - 1]);
                         let xx = dot(x, x);
+                        // The cheapest encoding and the highest gate z-score can come from different keyframes.
                         let mut best = [f32::INFINITY; N_CLASSES];
                         for (k, p) in self.kfs.iter().zip(prior) {
                             let bits = k.bits_fast(x, xx);
@@ -890,6 +896,7 @@ impl Mem {
                                 zo[k.label] = z;
                             }
                         }
+                        // Projection error adds the same cost to every class for this query.
                         let off = self.off_bits(e);
                         for (o, b) in o.iter_mut().zip(best) {
                             *o = if b.is_finite() {
