@@ -8,7 +8,7 @@ We built a detector that names objects it knows, flags unfamiliar objects as unk
 
 We tested it on M-OWODB, adding 20 classes at a time until we reached 80. Counting two bytes per value, our reference memory used **1.58 MB** for all 80 classes. Keeping all the training features for nearest-neighbor search used **598.54 MB**. Both methods use the same frozen vision models, which we exclude from these figures. After we added the last 60 classes, average precision on the first 20 had dropped by **0.78 points**. That was the smallest drop we saw in our experiments.
 
-[Presentation](presentation/Open-World-Keyframe-Detection.pptx) · [Results](#results) · [Compile and test](#compile-and-test) · [Run on a photo](#run-detection-on-a-photo)
+[Results](#results) · [Compile and test](#compile-and-test) · [Run on a photo](#run-detection-on-a-photo)
 
 The course project is on `main`. We kept the earlier learner and research prototypes on [experimental](https://github.com/ScradOWO/keyframe_learner/tree/experimental).
 
@@ -122,7 +122,7 @@ The repository includes the code, split lists, results and four trained checkpoi
 - [Detection benchmark](docs/reproduce.md) covers the VOC and COCO data layout, feature extraction, training and evaluation. We used the original [ORE evaluator](eval/ore_ref/) and [splits](eval/splits/ore_m_owodb/).
 - [COCO crop experiments](docs/results/coco/README.md#reproduce-the-study) use a separate feature cache for label noise, review and cluster promotion.
 
-We used DeckCraft CLI to [build the slides](presentation/build_deck.py). The optional [cloud experiments](experiments/modal_study.py) require the Modal Python package, a configured account and volumes.
+The optional [cloud experiments](experiments/modal_study.py) require the Modal Python package, a configured account and volumes.
 
 ## Code
 
