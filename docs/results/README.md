@@ -99,6 +99,8 @@ The [paper tables and sources](../../eval/published/CITATIONS.md) refer to detec
 
 ## Source tables
 
+The report uses two earlier diagnostics. [SAM proposal coverage](../progress_report.md) supports Section V-D, and [crop costs and acceptance](../memory_findings.md) support Section V-E. Each note links to the measurements for that pilot.
+
 - The [keyframe count table](keyframe_counts.csv) lists training crops and frozen groups per class in the Task 4 reference checkpoint for seed 0. The [visual guide](../figures/README.md) compares four examples.
 - [Comparison](comparison.csv) contains the 11 internal methods and four published detectors. Blank cells indicate unavailable or inapplicable values.
 - [Study](study.csv), [runs](runs.csv) and [coverage](coverage.csv) contain the nine three-seed runs and the ranking control for reference and replay. The reference budget limits replay separately by task and seed. Integer quotas can leave some capacity unused.
